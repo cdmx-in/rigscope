@@ -1077,7 +1077,9 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/shots");
         std::fs::create_dir_all(dir).unwrap();
         let mut ppm = format!("P6\n{} {}\n255\n", size.0, size.1).into_bytes();
-        rgba.chunks_exact(4)
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
             .for_each(|p| ppm.extend_from_slice(&p[..3]));
         std::fs::write(format!("{dir}/{name}_{}x{}.ppm", size.0, size.1), ppm).unwrap();
     }
@@ -1116,7 +1118,8 @@ mod tests {
                 first == snapshot(&gpu, &scene, size, 1.0),
                 "{id} is not repeatable"
             );
-            let colours: std::collections::HashSet<&[u8]> = first.chunks_exact(4).collect();
+            let colours: std::collections::HashSet<&[u8; 4]> =
+                first.as_chunks::<4>().0.iter().collect();
             assert!(
                 colours.len() > 50,
                 "{id} has only {} colours",

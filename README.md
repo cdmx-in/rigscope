@@ -119,7 +119,7 @@ Invoke-Command -ComputerName host { & 'C:\Program Files\Rigscope\rigscope-cli.ex
 
 ## Build
 
-Rust 1.96 or later.
+Rust 1.100.1, pinned in `rust-toolchain.toml`.
 
 ```
 cargo build --release

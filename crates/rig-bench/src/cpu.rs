@@ -270,7 +270,7 @@ pub(crate) fn queens(n: u32) -> u64 {
         let mut free = all & !(columns | left | right);
         let mut count = 0;
         while free != 0 {
-            let bit = free & free.wrapping_neg();
+            let bit = free.isolate_lowest_one();
             free -= bit;
             count += go(all, columns | bit, (left | bit) << 1, (right | bit) >> 1);
         }

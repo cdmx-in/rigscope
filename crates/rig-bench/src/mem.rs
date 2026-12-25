@@ -167,7 +167,7 @@ impl WithSimd for Read<'_> {
     fn with_simd<S: Simd>(self, s: S) -> u64 {
         let data: &[S::u64s] = bytemuck::cast_slice(self.0);
         let mut sums = [s.splat_u64s(0); 8];
-        for round in data.chunks_exact(8) {
+        for round in data.as_chunks::<8>().0 {
             for (sum, v) in sums.iter_mut().zip(round) {
                 *sum = s.add_u64s(*sum, *v);
             }
@@ -195,7 +195,7 @@ impl WithSimd for Write<'_> {
     fn with_simd<S: Simd>(self, s: S) {
         let value = s.splat_u64s(self.1);
         let data: &mut [S::u64s] = bytemuck::cast_slice_mut(self.0);
-        for round in data.chunks_exact_mut(8) {
+        for round in data.as_chunks_mut::<8>().0 {
             for v in round {
                 // SAFETY: v is a valid, exclusive reference.
                 unsafe { std::ptr::write_volatile(v, value) };
@@ -212,7 +212,12 @@ impl WithSimd for Copy<'_> {
     fn with_simd<S: Simd>(self, _: S) {
         let source: &[S::u64s] = bytemuck::cast_slice(self.0);
         let target: &mut [S::u64s] = bytemuck::cast_slice_mut(self.1);
-        for (to, from) in target.chunks_exact_mut(8).zip(source.chunks_exact(8)) {
+        for (to, from) in target
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<8>().0)
+        {
             for (t, f) in to.iter_mut().zip(from) {
                 // SAFETY: t is a valid, exclusive reference.
                 unsafe { std::ptr::write_volatile(t, *f) };
@@ -228,7 +233,7 @@ pub(crate) fn stream_write(data: &mut [u64], value: impl Fn(usize) -> u64) {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::{_mm_set_epi64x, _mm_sfence, _mm_stream_si128};
-        for (i, line) in data.chunks_exact_mut(8).enumerate() {
+        for (i, line) in data.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             for k in 0..4 {
                 let word = i * 8 + 2 * k;
                 // SAFETY: SSE2 is baseline; the pair is inside the line and 16-byte aligned.
@@ -253,7 +258,12 @@ fn stream_copy(target: &mut [u64], source: &[u64]) {
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::x86_64::{_mm_load_si128, _mm_sfence, _mm_stream_si128};
-        for (to, from) in target.chunks_exact_mut(8).zip(source.chunks_exact(8)) {
+        for (to, from) in target
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<8>().0)
+        {
             for k in 0..4 {
                 // SAFETY: SSE2 is baseline; both pairs are inside their line and aligned.
                 unsafe {

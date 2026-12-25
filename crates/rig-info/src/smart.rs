@@ -162,8 +162,10 @@ const NAMES: &[(u8, &str)] = &[
 pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>) -> Health {
     let entries = |page: &[u8; 512]| -> Vec<[u8; 12]> {
         page[2..362]
-            .chunks_exact(12)
-            .filter_map(|e| <[u8; 12]>::try_from(e).ok())
+            .as_chunks::<12>()
+            .0
+            .iter()
+            .copied()
             .filter(|e| e[0] != 0)
             .collect()
     };

@@ -89,7 +89,7 @@ pub fn parse(data: &[u8]) -> Option<Edid> {
             e.mode = format!("{w}x{h} @ {:.0} Hz", clock as f64 / total as f64);
         }
     }
-    for block in d[54..126].chunks_exact(18) {
+    for block in d[54..126].as_chunks::<18>().0 {
         if block[..3] != [0, 0, 0] {
             continue;
         }
