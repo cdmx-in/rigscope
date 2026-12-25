@@ -1,0 +1,21 @@
+[package]
+name = "rig-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rig-core.workspace = true
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "dx12", "wgsl"] }
+pollster = "1"
+bytemuck = "1"
+pulp = { version = "0.22", features = ["x86-v4"] }
+aes = "0.9"
+sha3 = "0.12"
+miniz_oxide = "0.9"
+libm = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading"] }

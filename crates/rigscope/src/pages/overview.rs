@@ -1,0 +1,346 @@
+//! This PC at a glance.
+use crate::app::{self, App, Page};
+use crate::charts;
+use crate::theme::{self, pal, CAPTION};
+use crate::widgets::{self, Kind, Tone};
+use eframe::egui::{self, vec2, RichText, Sense, Ui, WidgetText};
+use egui_phosphor::regular as icon;
+use rig_core::ReadingKind;
+use rig_report::Format;
+
+pub const FORMATS: [&str; 5] = ["HTML page", "CSV table", "JSON data", "XML", "Plain text"];
+
+pub fn show(app: &mut App, ui: &mut Ui) {
+    let context = if app.taken > 0 {
+        format!("{} · read {}", app.host, rig_report::local_time(app.taken))
+    } else {
+        app.host.clone()
+    };
+    app.header(ui, &context, |app, ui| {
+        let blocked = app
+            .sections
+            .is_empty()
+            .then_some("Nothing has been read yet");
+        if let Some(i) = widgets::menu_button(
+            ui,
+            blocked,
+            Kind::Primary,
+            icon::EXPORT,
+            "Export report",
+            &FORMATS,
+        ) {
+            app.export_report(Format::ALL[i]);
+        }
+        if widgets::icon_button(ui, icon::ARROW_CLOCKWISE, "Read again (F5)").clicked() {
+            app.refresh();
+        }
+    });
+    widgets::page_scroll(ui, "overview", |ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+        tiles(app, ui);
+        if ui.available_width() >= 720.0 {
+            ui.columns(2, |cols| {
+                cols[0].spacing_mut().item_spacing.y = 12.0;
+                cols[1].spacing_mut().item_spacing.y = 12.0;
+                computer(app, &mut cols[0]);
+                health(app, &mut cols[1]);
+                volumes(app, &mut cols[1]);
+            });
+        } else {
+            computer(app, ui);
+            health(app, ui);
+            volumes(app, ui);
+        }
+        places(app, ui);
+    });
+}
+
+/// The CPU temperature: the package sensor if there is one.
+fn cpu_temperature(app: &App) -> Option<&rig_core::Reading> {
+    app.feed.get("cpu/temp/package").or_else(|| {
+        app.feed
+            .latest
+            .iter()
+            .find(|r| r.kind == ReadingKind::Temperature && r.id.starts_with("cpu/temp/"))
+    })
+}
+
+fn tiles(app: &mut App, ui: &mut Ui) {
+    let tiles = [
+        ("CPU load", app.feed.get("cpu/load/total"), "No load sensor"),
+        (
+            "CPU temperature",
+            cpu_temperature(app),
+            "No sensor. See System, Access.",
+        ),
+        ("GPU load", app.feed.get("gpu/load/0"), "No GPU sensor"),
+        (
+            "Memory in use",
+            app.feed.get("memory/load"),
+            "No memory sensor",
+        ),
+    ];
+    let columns = if ui.available_width() >= 720.0 { 4 } else { 2 };
+    let mut open = false;
+    for chunk in tiles.chunks(columns) {
+        ui.columns(columns, |cols| {
+            for (ui, (title, reading, missing)) in cols.iter_mut().zip(chunk) {
+                let p = pal(ui);
+                widgets::card(ui, |ui| {
+                    ui.set_height(92.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    widgets::caption(ui, *title);
+                    let Some(r) = reading else {
+                        ui.label(RichText::new("–").font(theme::mono(30.0)).color(p.muted));
+                        ui.add(
+                            egui::Label::new(RichText::new(*missing).size(CAPTION).color(p.muted))
+                                .truncate(),
+                        )
+                        .on_hover_text(*missing);
+                        return;
+                    };
+                    let value = app::reading(r.kind, r.value, app.settings.fahrenheit);
+                    ui.label(RichText::new(value).font(theme::mono(30.0)));
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("{title}: open Sensors"),
+                        )
+                    });
+                    if let Some(s) = app.feed.stats.get(&r.id) {
+                        let skip = s.history.len().saturating_sub(120);
+                        charts::sparkline(
+                            ui,
+                            rect.shrink2(vec2(0.0, 2.0)),
+                            s.history.iter().skip(skip).map(|h| h.1),
+                            p.accent,
+                        );
+                    }
+                    widgets::focus_ring(ui, &response, rect, 4);
+                    open |= response.on_hover_text("Open Sensors").clicked();
+                });
+            }
+        });
+    }
+    if open {
+        app.page = Page::Sensors;
+    }
+}
+
+fn computer(app: &mut App, ui: &mut Ui) {
+    widgets::card(ui, |ui| {
+        widgets::section_title(ui, "This computer");
+        match app.section("summary") {
+            Some(s) => {
+                let rows = s.rows.iter().filter_map(|r| {
+                    Some((r.first()?.as_str(), WidgetText::from(r.get(1)?.as_str())))
+                });
+                widgets::definitions(ui, rows, 130.0);
+            }
+            None if app.inventory_crashed => {
+                widgets::badge(ui, Tone::Bad, "Reading failed");
+                if widgets::button(ui, Kind::Secondary, icon::ARROW_CLOCKWISE, "Retry").clicked() {
+                    app.refresh();
+                }
+            }
+            None => {
+                let text = if app.inventory_job.is_some() {
+                    "Reading this computer, about 10 s…"
+                } else {
+                    "Not read yet."
+                };
+                widgets::muted(ui, text);
+            }
+        }
+    });
+}
+
+fn health_tone(word: &str) -> Tone {
+    match word {
+        "Good" => Tone::Good,
+        "Caution" => Tone::Warn,
+        "Bad" => Tone::Bad,
+        _ => Tone::Neutral,
+    }
+}
+
+fn health(app: &mut App, ui: &mut Ui) {
+    let p = pal(ui);
+    widgets::card(ui, |ui| {
+        widgets::section_title(ui, "Drive health");
+        let Some(s) = app.section("hardware/smart").filter(|s| !s.rows.is_empty()) else {
+            widgets::muted(ui, "No drive health was read.");
+            return;
+        };
+        let column = |name: &str| s.columns.iter().position(|c| c == name);
+        let (health, temp, life) = (column("Health"), column("Temperature"), column("Life left"));
+        for row in &s.rows {
+            let get = |c: Option<usize>| c.and_then(|c| row.get(c)).map_or("", String::as_str);
+            let word = get(health);
+            ui.horizontal(|ui| {
+                ui.set_min_height(24.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let word = match word {
+                        "" => "Unknown",
+                        crate::table::NEEDS_ADMIN => "Needs admin",
+                        w => w,
+                    };
+                    widgets::badge(ui, health_tone(word), word);
+                    let extra: Vec<String> = [(get(temp), ""), (get(life), " life")]
+                        .iter()
+                        .filter(|(v, _)| !v.is_empty())
+                        .map(|(v, s)| format!("{v}{s}"))
+                        .collect();
+                    ui.label(
+                        RichText::new(extra.join(" · "))
+                            .font(theme::mono(CAPTION))
+                            .color(p.muted),
+                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(row.first().map_or("", String::as_str)).truncate());
+                    });
+                });
+            });
+        }
+    });
+}
+
+fn volumes(app: &mut App, ui: &mut Ui) {
+    let volumes: Vec<(String, f64)> = app
+        .feed
+        .latest
+        .iter()
+        .filter(|r| r.id.starts_with("volume/used/"))
+        .map(|r| (r.id["volume/used/".len()..].to_owned(), r.value))
+        .collect();
+    widgets::card(ui, |ui| {
+        widgets::section_title(ui, "Volume use");
+        if volumes.is_empty() {
+            widgets::muted(ui, "No volumes were read.");
+        }
+        let p = pal(ui);
+        // The name column fits the longest mount point, up to 45 % of the card.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let longest = volumes
+            .iter()
+            .map(|(mount, _)| {
+                ui.painter()
+                    .layout_no_wrap(mount.clone(), font.clone(), p.text)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max);
+        let name_w = (longest + 4.0).clamp(48.0, (ui.available_width() * 0.45).max(48.0));
+        for (mount, used) in volumes {
+            ui.horizontal(|ui| {
+                ui.set_min_height(20.0);
+                ui.allocate_ui_with_layout(
+                    vec2(name_w, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(name_w);
+                        ui.add(egui::Label::new(&mount).truncate());
+                    },
+                );
+                let tone = if used > 95.0 {
+                    Tone::Bad
+                } else if used > 90.0 {
+                    Tone::Warn
+                } else {
+                    Tone::Info
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{used:.0} % used"))
+                            .font(theme::mono(CAPTION))
+                            .color(p.muted),
+                    );
+                    let width = ui.available_width();
+                    widgets::progress(ui, used as f32 / 100.0, tone, &mount, width);
+                });
+            });
+        }
+    });
+}
+
+fn places(app: &mut App, ui: &mut Ui) {
+    let p = pal(ui);
+    let mut open = None;
+    widgets::card(ui, |ui| {
+        widgets::section_title(ui, "Last benchmark results");
+        let mut done: Vec<_> = app
+            .benches
+            .iter()
+            .filter_map(|b| Some((b, &app.latest.get(b.id)?.1)))
+            .collect();
+        if done.is_empty() {
+            widgets::muted(ui, "No benchmarks have been run on this PC.");
+            if widgets::button(ui, Kind::Secondary, icon::GAUGE, "Open benchmarks").clicked() {
+                open = Some(None);
+            }
+            return;
+        }
+        done.truncate(8);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (b, r) in done {
+            let place = app.rankings.get(b.id).and_then(|r| r.place);
+            let place = place.map_or_else(String::new, |(n, of)| format!("{} of {of}", ordinal(n)));
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+            let value = format!("{} {}", app::number(r.value), r.unit);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    format!("{}: {value} {place}", b.name),
+                )
+            });
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 4.0, p.raised);
+            }
+            let y = rect.center().y;
+            let at = |x: f32| egui::pos2(rect.left() + x, y);
+            let name_w = (rect.width() - 260.0).clamp(160.0, 300.0);
+            let name = widgets::elided(ui, b.name, theme::body(14.0), p.text, name_w - 8.0);
+            ui.painter()
+                .galley(at(4.0) - vec2(0.0, name.size().y / 2.0), name, p.text);
+            ui.painter().text(
+                at(name_w + 130.0),
+                egui::Align2::RIGHT_CENTER,
+                value,
+                theme::mono(13.0),
+                p.text,
+            );
+            ui.painter().text(
+                at(name_w + 150.0),
+                egui::Align2::LEFT_CENTER,
+                place,
+                theme::body(13.5),
+                p.muted,
+            );
+            widgets::focus_ring(ui, &response, rect, 4);
+            if response.clicked() {
+                open = Some(Some(b.id));
+            }
+        }
+    });
+    if let Some(id) = open {
+        app.page = Page::Benchmarks;
+        if let Some(id) = id {
+            app.bench.selected = id.to_owned();
+        }
+    }
+}
+
+pub fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, x) if x != 11 => "st",
+        (2, x) if x != 12 => "nd",
+        (3, x) if x != 13 => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}

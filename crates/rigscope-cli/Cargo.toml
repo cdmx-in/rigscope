@@ -1,0 +1,13 @@
+[package]
+name = "rigscope-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rig-core.workspace = true
+rig-info.workspace = true
+rig-bench.workspace = true
+rig-report.workspace = true
+serde_json.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+ctrlc = "3.5"
