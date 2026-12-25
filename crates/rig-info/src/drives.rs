@@ -509,7 +509,10 @@ mod os {
     use crate::util::clean;
     use crate::windows::{device_link, number, query, text, Handle};
     use std::mem::offset_of;
-    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, GENERIC_READ,
+        GENERIC_WRITE,
+    };
     use windows::Win32::Storage::IscsiDisc::*;
     use windows::Win32::System::Ioctl::*;
 
@@ -518,9 +521,14 @@ mod os {
     }
 
     fn fail(e: windows::core::Error) -> Fail {
-        match e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-            true => Fail::Admin,
-            false => Fail::Other(e.message()),
+        let unsupported = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED]
+            .iter()
+            .any(|code| e.code() == code.to_hresult());
+        match () {
+            () if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Fail::Admin,
+            // Virtual disks and many bridges: "Incorrect function." tells the user nothing.
+            () if unsupported => Fail::Other("This drive does not report health data".into()),
+            () => Fail::Other(e.message()),
         }
     }
 
