@@ -846,7 +846,14 @@ fn a_folder_of_snapshots() {
             && html.contains("Live")
             && html.contains("Version: 1 -&gt; 2")
     );
-    assert!(html.contains("Unreadable files") && html.contains("&lt;script&gt;.json"));
+    let shown = if cfg!(windows) {
+        "script.json"
+    } else {
+        "&lt;script&gt;.json"
+    };
+    assert!(
+        html.contains("Unreadable files") && html.contains(shown) && !html.contains("<script>")
+    );
     assert!(load_fleet(&dir.0, 0, &AtomicBool::new(true), &mut |_, _| {}).is_err());
     assert!(load_fleet(
         &dir.0.join("none"),

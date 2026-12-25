@@ -381,7 +381,8 @@ fn gpu_benches_and_stress_are_wired_in() {
     })
     .unwrap();
     let start = Instant::now();
-    while stress.status().gpu_fps.is_none() && start.elapsed() < Duration::from_secs(10) {
+    // Generous: software rendering on a small, busy CI machine takes long to get going. It returns at once.
+    while stress.status().gpu_fps.is_none() && start.elapsed() < Duration::from_secs(120) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(stress.status().gpu_fps.is_some_and(|fps| fps > 0.0));
