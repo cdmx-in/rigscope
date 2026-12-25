@@ -223,8 +223,8 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, demo: bool, data: Option<PathBuf>) -> Self {
         theme::install(ctx);
-        let settings = if demo {
-            demo::settings()
+        let (settings, problem) = if demo {
+            (demo::settings(), None)
         } else {
             Settings::load(data.as_deref())
         };
@@ -270,6 +270,9 @@ impl App {
             theme_override: None,
         };
         app.apply_theme();
+        if let Some(problem) = problem {
+            app.toast(Tone::Bad, problem);
+        }
         if demo {
             demo::fill(&mut app);
         } else {
@@ -560,7 +563,7 @@ impl App {
     pub fn save_text(&mut self, name: String, content: impl FnOnce() -> String + Send + 'static) {
         self.background(move || {
             let path = rfd::FileDialog::new().set_file_name(name).save_file()?;
-            let outcome = std::fs::write(&path, content());
+            let outcome = rig_report::write_file(&path, content().as_bytes());
             Some(Box::new(move |app: &mut App| match outcome {
                 Ok(()) => app.toast(Tone::Good, format!("Saved {}", path.display())),
                 Err(e) => app.toast(Tone::Bad, format!("Could not save {}: {e}", path.display())),

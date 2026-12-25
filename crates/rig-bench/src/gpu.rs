@@ -788,15 +788,18 @@ pub(crate) fn check_stress(config: &StressConfig) -> Result<(), String> {
 struct Tuning {
     /// Drivers may swap in an optimised shader after a while, which changes rounding.
     warmup: Duration,
-    /// Time between hash checks, and between video memory buffers.
+    /// Time between hash checks, and between video memory buffers once all have been verified.
     turn: Duration,
     hashed: u32,
+    /// Largest video memory buffer.
+    chunk: u64,
 }
 
 const TUNING: Tuning = Tuning {
     warmup: Duration::from_secs(2),
     turn: Duration::from_secs(1),
     hashed: HASH_ITEMS,
+    chunk: VRAM_CHUNK,
 };
 
 /// Runs on its own thread until `stop` is set or the GPU fails.
@@ -805,9 +808,11 @@ pub(crate) fn stress(config: &StressConfig, stop: &AtomicBool, report: &dyn Repo
 }
 
 fn stress_with(config: &StressConfig, stop: &AtomicBool, report: &dyn Report, tuning: &Tuning) {
+    // Bytes of video memory verified at least once, however the run ends.
+    let mut checked = 0;
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let gpu = Gpu::open(config.gpu_adapter).map_err(|e| (false, e))?;
-        run_stress(&gpu, config, stop, report, tuning)
+        run_stress(&gpu, config, stop, report, tuning, &mut checked)
             .map_err(|e| (gpu.lost.load(Ordering::Relaxed), e))
     }));
     match outcome {
@@ -818,6 +823,13 @@ fn stress_with(config: &StressConfig, stop: &AtomicBool, report: &dyn Report, tu
             1,
             format!("GPU: driver was reset or crashed: {}", panic_text(&*p)),
         ),
+    }
+    if checked < (config.vram_mib as u64) << 20 {
+        report.incomplete(format!(
+            "GPU: only {} of {} MiB video memory were checked",
+            checked >> 20,
+            config.vram_mib
+        ));
     }
 }
 
@@ -864,6 +876,7 @@ fn run_stress(
     stop: &AtomicBool,
     report: &dyn Report,
     tuning: &Tuning,
+    checked: &mut u64,
 ) -> Result<(), String> {
     let stopped = || stop.load(Ordering::Relaxed);
     let size = scenes::size_of(config.gpu_size);
@@ -939,7 +952,8 @@ fn run_stress(
     if let Some(vram) = &mut vram {
         let wanted = (config.vram_mib as u64) << 20;
         let limits = gpu.device.limits();
-        let chunk = VRAM_CHUNK
+        let chunk = tuning
+            .chunk
             .min(limits.max_storage_buffer_binding_size)
             .min(limits.max_buffer_size)
             / 16
@@ -958,9 +972,6 @@ fn run_stress(
             got >> 20,
             config.vram_mib
         ));
-        if got == 0 && !stopped() {
-            report.incomplete("GPU: no video memory could be allocated for the test".into());
-        }
     }
 
     // One seed per chunk turn; every second turn uses the complement, so each bit is tested both ways.
@@ -985,19 +996,24 @@ fn run_stress(
                 n => report.error(1, format!("GPU: {n} pixels wrong in frame {at}")),
             }
         }
-        if tick.elapsed() < tuning.turn {
-            continue;
-        }
-        tick = Instant::now();
-        match hash.wrong(gpu, &expected)? {
-            0 => report.pass(),
-            n => report.error(1, format!("GPU: {n} integer results differ from the CPU's")),
+        let due = tick.elapsed() >= tuning.turn;
+        if due {
+            tick = Instant::now();
+            match hash.wrong(gpu, &expected)? {
+                0 => report.pass(),
+                n => report.error(1, format!("GPU: {n} integer results differ from the CPU's")),
+            }
         }
         let Some(vram) = vram.as_ref().filter(|v| !v.chunks.is_empty()) else {
             continue;
         };
         let count = vram.chunks.len();
         let (i, round) = (turn % count, turn / count);
+        // A buffer after every frame until all have been verified, then one per turn, so that the
+        // data has time to sit.
+        if round > 0 && !due {
+            continue;
+        }
         let check = |round: usize, held: &str| -> Result<bool, String> {
             let (wrong, first) = vram.run(gpu, i, seed(round, i), round % 2 == 1, true)?;
             if wrong > 0 {
@@ -1010,6 +1026,9 @@ fn run_stress(
         vram.run(gpu, i, seed(round, i), round % 2 == 1, false)?;
         if check(round, "right after writing")? && kept {
             report.vram_pass();
+        }
+        if round == 0 {
+            *checked += vram.chunks[i].0.size();
         }
         turn += 1;
     }
@@ -1309,6 +1328,9 @@ mod tests {
     struct Counts {
         errors: AtomicU64,
         passes: AtomicU64,
+        vram: AtomicU64,
+        /// Stop after this many video memory passes, if not 0.
+        vram_stop: u64,
         incomplete: AtomicBool,
         log: Mutex<Vec<String>>,
         stop: AtomicBool,
@@ -1328,6 +1350,12 @@ mod tests {
             if self.passes.fetch_add(1, Ordering::Relaxed) >= 40 {
                 self.stop.store(true, Ordering::Relaxed);
             }
+        }
+        fn vram_pass(&self) {
+            if self.vram.fetch_add(1, Ordering::Relaxed) + 1 == self.vram_stop {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            self.pass();
         }
         fn fps(&self, _fps: f64) {}
         fn incomplete(&self, reason: String) {
@@ -1361,6 +1389,7 @@ mod tests {
             warmup: Duration::from_millis(100),
             turn: Duration::from_millis(50),
             hashed: 1024,
+            chunk: VRAM_CHUNK,
         };
         stress_with(&config, &counts.stop, &counts, &tuning);
         let log = lock(&counts.log).join("\n");
@@ -1369,6 +1398,44 @@ mod tests {
         assert!(counts.passes.load(Ordering::Relaxed) > 40, "{log}");
         assert!(log.contains("testing 8 of 8 MiB"), "{log}");
         assert!(config.preview.unwrap().lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn video_memory_passes_only_when_all_of_it_was_checked() {
+        let Some(index) = software_index() else {
+            return;
+        };
+        let config = StressConfig {
+            gpu: true,
+            gpu_adapter: Some(index),
+            gpu_size: (160, 90),
+            gpu_scene: Some("render-fill".into()),
+            vram_mib: 4,
+            ..StressConfig::default()
+        };
+        // Four buffers, and a turn that never comes: coverage must not wait for it.
+        let tuning = Tuning {
+            warmup: Duration::ZERO,
+            turn: Duration::from_secs(3600),
+            hashed: 1024,
+            chunk: 1 << 20,
+        };
+        for (stop_after, complete) in [(4, true), (1, false)] {
+            let counts = Counts {
+                vram_stop: stop_after,
+                ..Counts::default()
+            };
+            stress_with(&config, &counts.stop, &counts, &tuning);
+            let log = lock(&counts.log).join("\n");
+            assert_eq!(counts.errors.load(Ordering::Relaxed), 0, "{log}");
+            assert_eq!(counts.vram.load(Ordering::Relaxed), stop_after, "{log}");
+            assert_eq!(
+                counts.incomplete.load(Ordering::Relaxed),
+                !complete,
+                "{log}"
+            );
+            assert_eq!(log.contains("only 1 of 4 MiB"), !complete, "{log}");
+        }
     }
 
     #[test]

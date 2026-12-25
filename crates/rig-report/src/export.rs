@@ -523,11 +523,10 @@ fn summary<'a>(s: &'a Snapshot, field: &str) -> &'a str {
         .map_or("", String::as_str)
 }
 
-/// A live file older than 60 s is stale.
 fn live_state(m: &Machine, now: u64) -> String {
     match &m.live {
         None => String::new(),
-        Some(live) if now.saturating_sub(live.taken_unix) <= 60 => "Live".into(),
+        Some(_) if m.is_live(now) == Some(true) => "Live".into(),
         Some(live) => format!("Stale since {}", local_time(live.taken_unix)),
     }
 }

@@ -2,6 +2,7 @@ use crate::{diff, host_name, iso_time, Change};
 use rig_core::{Reading, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -273,18 +274,29 @@ pub fn deliver(config: &AlertConfig, alert: &Alert) -> Result<(), String> {
     if let Some(path) = &config.log_file {
         // One write, so lines from several machines on a share do not mix.
         let line = format!("{} {host} {rule}: {message}\n", iso_time(alert.unix));
-        let written = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
+        let written = crate::open_file(path, OpenOptions::new().append(true).create(true))
             .and_then(|mut f| f.write_all(line.as_bytes()));
         if let Err(e) = written {
             errors.push(format!("{}: {e}", path.display()));
         }
     }
     if let Some((program, arguments)) = config.command.split_first() {
-        // A double quote could end the quoted "%RIGSCOPE_MESSAGE%" of a batch file and run the rest.
-        let safe = |s: &str| s.replace('"', "'");
+        // These reach admin scripts. In a batch file they can end a quoted string, start another
+        // command, redirect or expand a variable. `clean` has taken the control characters.
+        let safe = |s: &str| {
+            s.replace('%', "pct")
+                .chars()
+                .map(|c| match c {
+                    '"' | '^' => '\'',
+                    '&' => '+',
+                    '|' => '/',
+                    '<' => '[',
+                    '>' => ']',
+                    '!' => '.',
+                    c => c,
+                })
+                .collect::<String>()
+        };
         let mut command = Command::new(program);
         command
             .args(arguments)

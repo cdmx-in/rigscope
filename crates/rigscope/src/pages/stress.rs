@@ -283,15 +283,28 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
     }
 }
 
-/// The "Stop at" field. Disabled with the reason when there is no sensor to read.
-pub fn temperature_limit(ui: &mut Ui, id: &str, limit: &mut f64, sensor: bool, fahrenheit: bool) {
+/// The "Stop at" field, with a warning for each part under load whose temperature no sensor reads.
+/// Returns the limit to run with: None when there is no temperature sensor at all.
+pub fn temperature_limit(
+    ui: &mut Ui,
+    id: &str,
+    limit: &mut f64,
+    (cpu, gpu): (bool, bool),
+    readings: &[Reading],
+    fahrenheit: bool,
+) -> Option<f64> {
     let p = pal(ui);
-    if !sensor {
-        ui.horizontal_wrapped(|ui| {
+    let missing = rig_report::missing_temperatures(cpu, gpu, readings);
+    for part in &missing {
+        widgets::badge(ui, Tone::Warn, &format!("{part} not protected"));
+        let why = format!("No {part} temperature sensor. See System, Access.");
+        widgets::caption(ui, why);
+    }
+    if !readings.iter().any(|r| r.kind == ReadingKind::Temperature) {
+        if missing.is_empty() {
             widgets::badge(ui, Tone::Warn, "No temperature limit");
-            widgets::caption(ui, "No CPU temperature sensor. See System, Access.");
-        });
-        return;
+        }
+        return None;
     }
     let to = |c: f64| {
         if fahrenheit {
@@ -317,6 +330,7 @@ pub fn temperature_limit(ui: &mut Ui, id: &str, limit: &mut f64, sensor: bool, f
     if shown != before {
         *limit = from(shown);
     }
+    Some(*limit)
 }
 
 pub fn full_load_warning(ui: &mut Ui) {
@@ -340,16 +354,6 @@ fn group(ui: &mut Ui, name: &str) {
 
 fn setup(app: &mut App, ui: &mut Ui) {
     let running = app.heavy.is_some();
-    let has_cpu_temp = app
-        .feed
-        .latest
-        .iter()
-        .any(|r| r.kind == ReadingKind::Temperature && r.id.starts_with("cpu/temp/"));
-    let has_gpu_temp = app
-        .feed
-        .latest
-        .iter()
-        .any(|r| r.id.starts_with("gpu/temp/"));
     let data = app.data.clone();
     let s = &mut app.stress;
     let fahrenheit = app.settings.fahrenheit;
@@ -405,11 +409,12 @@ fn setup(app: &mut App, ui: &mut Ui) {
             &[(10, "10 min"), (15, "15 min"), (60, "1 hour"), (0, "None")],
         );
         group(ui, "Temperature");
-        temperature_limit(
+        let limit = temperature_limit(
             ui,
             "stress-max-temp",
             &mut s.max_temp,
-            has_cpu_temp || (s.gpu && has_gpu_temp),
+            (s.cpu || s.fpu || s.cache || s.memory, s.gpu),
+            &app.feed.latest,
             fahrenheit,
         );
         ui.add_space(6.0);
@@ -444,7 +449,6 @@ fn setup(app: &mut App, ui: &mut Ui) {
                 duration: (s.minutes > 0).then(|| Duration::from_secs(u64::from(s.minutes) * 60)),
                 ..StressConfig::default()
             };
-            let limit = (has_cpu_temp || (config.gpu && has_gpu_temp)).then_some(s.max_temp);
             wanted = Some((config, limit));
         }
     });

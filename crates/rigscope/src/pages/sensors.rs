@@ -147,9 +147,7 @@ pub fn log_csv(app: &mut App, readings: &[Reading]) {
             )
         })
         .collect();
-    let written = std::fs::OpenOptions::new()
-        .append(true)
-        .open(path)
+    let written = rig_report::open_file(path, std::fs::OpenOptions::new().append(true))
         .and_then(|mut f| f.write_all(lines.as_bytes()));
     if let Err(e) = written {
         app.sensors.csv = None;
@@ -162,7 +160,7 @@ fn start_log(app: &mut App) {
         let path = rfd::FileDialog::new()
             .set_file_name("sensors.csv")
             .save_file()?;
-        let made = std::fs::write(&path, "time_unix,id,label,value,unit\r\n");
+        let made = rig_report::write_file(&path, b"time_unix,id,label,value,unit\r\n");
         Some(Box::new(move |app: &mut App| match made {
             Ok(()) => app.sensors.csv = Some(path),
             Err(e) => app.toast(Tone::Bad, format!("Could not create the log: {e}")),

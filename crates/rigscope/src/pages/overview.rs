@@ -177,6 +177,7 @@ fn health(app: &mut App, ui: &mut Ui) {
         };
         let column = |name: &str| s.columns.iter().position(|c| c == name);
         let (health, temp, life) = (column("Health"), column("Temperature"), column("Life left"));
+        let reason = column("Reason");
         for row in &s.rows {
             let get = |c: Option<usize>| c.and_then(|c| row.get(c)).map_or("", String::as_str);
             let word = get(health);
@@ -204,6 +205,10 @@ fn health(app: &mut App, ui: &mut Ui) {
                     });
                 });
             });
+            // Why it is rated so: a "Good" without thresholds is weaker than one with them.
+            if !get(reason).is_empty() {
+                widgets::caption(ui, get(reason));
+            }
         }
     });
 }

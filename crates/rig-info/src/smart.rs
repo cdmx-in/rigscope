@@ -158,8 +158,43 @@ const NAMES: &[(u8, &str)] = &[
     (242, "Total LBAs read"),
 ];
 
+/// ATA SMART pages end in a checksum byte: all 512 bytes add up to 0 mod 256.
+fn intact(page: &[u8; 512]) -> bool {
+    page.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)) == 0
+}
+
+/// An attribute whose normalised value is the SSD's remaining life on one vendor's drives only, and
+/// its name there. Other vendors use 177 and 202 for unrelated counters.
+/// Sources: Samsung's SSD SMART application note and smartmontools drivedb.h name 177 the wear
+/// (lifetime) counter; drivedb.h documents Crucial/Micron 202 as "norm = max(100-raw,0)".
+fn vendor_wear(model: &str) -> Option<(u8, &'static str)> {
+    let model = model.to_ascii_uppercase();
+    // Crucial part numbers start "CT" and a capacity, Micron ones "MTFD".
+    let crucial = model
+        .strip_prefix("CT")
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    if model.contains("SAMSUNG") {
+        Some((177, "Wear leveling count"))
+    } else if crucial
+        || ["CRUCIAL", "MICRON", "MTFD"]
+            .iter()
+            .any(|v| model.contains(v))
+    {
+        Some((202, "Percent lifetime remaining"))
+    } else {
+        None
+    }
+}
+
 /// SMART READ DATA page, with the READ THRESHOLDS page if the drive gave one.
-pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>) -> Health {
+pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>, model: &str) -> Health {
+    if !intact(data) {
+        return Health {
+            reason: "SMART data failed its checksum".into(),
+            ..Default::default()
+        };
+    }
+    let corrupt = thresholds.is_some_and(|t| !intact(t));
     let entries = |page: &[u8; 512]| -> Vec<[u8; 12]> {
         page[2..362]
             .as_chunks::<12>()
@@ -169,14 +204,19 @@ pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>) -> Health {
             .filter(|e| e[0] != 0)
             .collect()
     };
-    let limits = thresholds.map(entries).unwrap_or_default();
+    let limits = thresholds
+        .filter(|_| !corrupt)
+        .map(entries)
+        .unwrap_or_default();
+    let wear = vendor_wear(model);
     let mut h = Health::default();
     let mut failing = None;
     for e in entries(data) {
         let (id, prefail) = (e[0], e[1] & 1 != 0);
         let raw = u64::from_le_bytes([e[5], e[6], e[7], e[8], e[9], e[10], 0, 0]);
-        let name = NAMES
+        let name = wear
             .iter()
+            .chain(NAMES)
             .find(|(i, _)| *i == id)
             .map_or("Vendor specific", |(_, n)| *n);
         let threshold = limits.iter().find(|t| t[0] == id).map(|t| t[1]);
@@ -200,7 +240,9 @@ pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>) -> Health {
     // Some vendors pack extra counters into the high bytes.
     h.power_on_hours = attr(9).map(|a| a.raw & 0xFFFF_FFFF);
     h.power_cycles = attr(12).map(|a| a.raw & 0xFFFF_FFFF);
-    h.life_left = attr(231)
+    h.life_left = wear
+        .and_then(|(id, _)| attr(id))
+        .or(attr(231))
         .or(attr(233))
         .and_then(|a| a.value)
         .filter(|v| *v <= 100);
@@ -216,6 +258,9 @@ pub fn ata(data: &[u8; 512], thresholds: Option<&[u8; 512]>) -> Health {
         (None, Some(r)) => ("Caution", r),
         (None, None) => match h.life_left {
             Some(left) if left <= LOW_LIFE => ("Caution", low_life(left)),
+            // Without the thresholds a failing attribute cannot be seen.
+            _ if corrupt => ("", "SMART thresholds failed their checksum".into()),
+            _ if limits.is_empty() => ("Good", "Thresholds not available".into()),
             _ => ("Good", String::new()),
         },
     };
@@ -262,7 +307,7 @@ mod tests {
             ("Caution", "Only 5% of rated write life left")
         );
         let (d, t) = pages(231, 0, 8, 0, 0);
-        assert_eq!(ata(&d, Some(&t)).verdict, "Caution");
+        assert_eq!(ata(&d, Some(&t), "").verdict, "Caution");
     }
 
     #[test]
@@ -294,19 +339,87 @@ mod tests {
         let (mut d, mut t) = ([0u8; 512], [0u8; 512]);
         d[2..10].copy_from_slice(&[id, flags, 0, value, value, raw, 0, 0]);
         (t[2], t[3]) = (id, threshold);
+        seal(&mut d);
+        seal(&mut t);
         (d, t)
+    }
+
+    /// Sets the checksum byte at the end of a SMART page.
+    fn seal(page: &mut [u8; 512]) {
+        page[511] = 0;
+        page[511] = page.iter().fold(0u8, |sum, b| sum.wrapping_sub(*b));
     }
 
     #[test]
     fn ata_verdicts() {
         let (d, t) = pages(5, 1, 10, 0, 36);
-        assert_eq!(ata(&d, Some(&t)).verdict, "Bad");
+        assert_eq!(ata(&d, Some(&t), "").verdict, "Bad");
         let (d, t) = pages(197, 0, 100, 8, 0);
-        assert_eq!(ata(&d, Some(&t)).verdict, "Caution");
+        assert_eq!(ata(&d, Some(&t), "").verdict, "Caution");
         let (d, t) = pages(194, 0, 100, 38, 0);
-        let h = ata(&d, Some(&t));
-        assert_eq!((h.verdict, h.temperature), ("Good", Some(38)));
-        assert_eq!(ata(&d, None).attributes[0].threshold, None);
+        let h = ata(&d, Some(&t), "");
+        assert_eq!(
+            (h.verdict, h.reason.as_str(), h.temperature),
+            ("Good", "", Some(38))
+        );
+        assert_eq!(ata(&d, None, "").attributes[0].threshold, None);
+    }
+
+    #[test]
+    fn ata_without_thresholds_is_not_plainly_good() {
+        let (d, _) = pages(194, 0, 100, 38, 0);
+        let mut empty = [0u8; 512];
+        seal(&mut empty);
+        for thresholds in [None, Some(&empty)] {
+            let h = ata(&d, thresholds, "");
+            assert_eq!(
+                (h.verdict, h.reason.as_str()),
+                ("Good", "Thresholds not available")
+            );
+        }
+    }
+
+    #[test]
+    fn ata_bad_checksum_is_unknown() {
+        let (mut d, mut t) = pages(194, 0, 100, 38, 0);
+        t[500] ^= 1;
+        let h = ata(&d, Some(&t), "");
+        assert_eq!(
+            (h.verdict, h.reason.as_str()),
+            ("", "SMART thresholds failed their checksum")
+        );
+        d[500] ^= 1;
+        let h = ata(&d, None, "");
+        assert_eq!(
+            (h.verdict, h.reason.as_str(), h.temperature),
+            ("", "SMART data failed its checksum", None)
+        );
+        // A warning read from the intact data page is not hidden by bad thresholds.
+        let (d, mut t) = pages(197, 0, 100, 8, 0);
+        t[500] ^= 1;
+        assert_eq!(ata(&d, Some(&t), "").verdict, "Caution");
+    }
+
+    #[test]
+    fn vendor_wear_attributes_count_only_for_their_vendor() {
+        for (id, model) in [
+            (177, "Samsung SSD 870 EVO 1TB"),
+            (177, "SAMSUNG MZ7LH960"),
+            (202, "CT500MX500SSD1"),
+            (202, "Crucial_CT256MX100SSD1"),
+            (202, "Micron 1100 SATA 256GB"),
+            (202, "MTFDDAK256TBN"),
+        ] {
+            let (d, t) = pages(id, 0, 5, 0, 0);
+            let h = ata(&d, Some(&t), model);
+            assert_eq!((h.verdict, h.life_left), ("Caution", Some(5)), "{model}");
+            let h = ata(&d, Some(&t), "WDC WDS500G2B0A");
+            assert_eq!((h.verdict, h.life_left), ("Good", None), "{id}");
+        }
+        for (id, model) in [(202, "Samsung SSD 883 DCT"), (177, "CT500MX500SSD1")] {
+            let (d, t) = pages(id, 0, 5, 0, 0);
+            assert_eq!(ata(&d, Some(&t), model).life_left, None, "{model}");
+        }
     }
 
     #[test]
@@ -325,8 +438,8 @@ mod tests {
         for fill in [0u8, 0xFF] {
             let page = [fill; 512];
             nvme(&page);
-            ata(&page, Some(&page));
+            ata(&page, Some(&page), "");
         }
-        assert_eq!(ata(&[0; 512], None).verdict, "");
+        assert_eq!(ata(&[0; 512], None, "").verdict, "");
     }
 }

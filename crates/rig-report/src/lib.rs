@@ -5,6 +5,7 @@ mod diff;
 mod export;
 mod fleet;
 mod rank;
+mod write;
 
 pub use alerts::{deliver, Alert, AlertConfig, Rule, Watcher, When};
 pub use diff::{diff, Cell, Change, Difference};
@@ -13,8 +14,9 @@ pub use fleet::{counts, load_fleet, ChangeSet, Fleet, Machine};
 pub use rank::{
     load_reference, rank, rank_for, Entry, Ranking, Reference, ReferenceEntry, Source, SPEC_IDS,
 };
+pub use write::{create_file, is_device_path, open_file, write_file, write_live};
 
-use rig_core::{BenchResult, Reading, Section, Snapshot};
+use rig_core::{BenchResult, Reading, ReadingKind, Section, Snapshot};
 use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +59,23 @@ pub fn new_snapshot(
         readings,
         results,
     }
+}
+
+/// Parts under load whose temperature no sensor reads, so a temperature limit cannot protect them.
+/// `cpu` also stands for the FPU, cache and memory tests.
+pub fn missing_temperatures(cpu: bool, gpu: bool, readings: &[Reading]) -> Vec<&'static str> {
+    [(cpu, "cpu/temp/", "CPU"), (gpu, "gpu/temp/", "GPU")]
+        .into_iter()
+        .filter(|(under_load, prefix, _)| {
+            *under_load
+                && !readings.iter().any(|r| {
+                    r.kind == ReadingKind::Temperature
+                        && r.id.starts_with(prefix)
+                        && r.value.is_finite()
+                })
+        })
+        .map(|(_, _, part)| part)
+        .collect()
 }
 
 fn format_time(unix: u64, zone: jiff::tz::TimeZone, format: &str) -> String {

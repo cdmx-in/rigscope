@@ -706,19 +706,19 @@ fn delivery_writes_one_line_and_runs_no_shell() {
         ..AlertConfig::default()
     };
     if cfg!(unix) {
-        let script = r#"printf %s "$RIGSCOPE_MESSAGE" > "$1.tmp" && mv "$1.tmp" "$1""#;
+        let script = r#"printf %s "$RIGSCOPE_HOST,$RIGSCOPE_RULE,$RIGSCOPE_MESSAGE" > "$1.tmp" && mv "$1.tmp" "$1""#;
         config.command = strings(&["sh", "-c", script, "sh", seen.to_str().unwrap()]);
     }
     let alert = Alert {
         unix: 0,
-        host: "h".into(),
-        rule: "r".into(),
-        message: "$(touch x) \"q\"\r\nsecond".into(),
+        host: "h&h".into(),
+        rule: "r|r".into(),
+        message: "$(touch x) \"q\"\r\nsecond &|<>^%!\u{1}".into(),
     };
     deliver(&config, &alert).unwrap();
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
-        "1970-01-01T00:00:00Z h r: $(touch x) \"q\"  second\n"
+        "1970-01-01T00:00:00Z h&h r|r: $(touch x) \"q\"  second &|<>^%! \n"
     );
     if cfg!(unix) {
         for _ in 0..500 {
@@ -729,7 +729,7 @@ fn delivery_writes_one_line_and_runs_no_shell() {
         }
         assert_eq!(
             std::fs::read_to_string(&seen).unwrap(),
-            "$(touch x) 'q'  second"
+            "h+h,r/r,$(touch x) 'q'  second +/[]'pct. "
         );
     }
     config.command = strings(&["/no/such/program"]);
@@ -777,7 +777,13 @@ fn a_folder_of_snapshots() {
         dir.save(&s);
     }
     dir.write("A_zz.json", "{\"schema\":1,\"host\":");
-    dir.write("<script>.json", "<script>");
+    // Windows forbids < and > in file names, so it gets the other characters HTML cares about.
+    let hostile = if cfg!(windows) {
+        "&'script.json"
+    } else {
+        "<script>.json"
+    };
+    dir.write(hostile, "<script>");
     dir.write("notes.txt", "ignored");
     let huge = dir.write("huge.json", "");
     std::fs::File::options()
@@ -849,4 +855,225 @@ fn a_folder_of_snapshots() {
         &mut |_, _| {}
     )
     .is_err());
+}
+
+#[test]
+fn devices_are_told_by_their_path() {
+    for path in [
+        r"\\.\PhysicalDrive0",
+        "//./PhysicalDrive1",
+        r"\\.\C:",
+        r"\\.\pipe\x",
+        r"\\?\PhysicalDrive0",
+        r"\\?\GLOBALROOT\Device\Harddisk0\DR0",
+        r"\\?\Volume{0000}\",
+    ] {
+        assert!(is_device_path(Path::new(path)), "{path}");
+    }
+    if cfg!(unix) {
+        for path in ["/dev/sda", "/dev/nvme0n1", "/dev/disk/by-id/x"] {
+            assert!(is_device_path(Path::new(path)), "{path}");
+        }
+    }
+    for path in [
+        "report.json",
+        "/dev/shm/report.json",
+        "/home/dev/report.json",
+        r"C:\out\report.html",
+        r"\\server\audit$\PC.json",
+        r"\\?\C:\long\report.html",
+        r"\\?\UNC\server\share\x.json",
+    ] {
+        assert!(!is_device_path(Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn writing_replaces_plain_files_only() {
+    let dir = Dir::new("write");
+    let path = dir.0.join("a.json");
+    write_file(&path, b"a longer text").unwrap();
+    write_file(&path, b"short").unwrap();
+    // A name with a time is never written over.
+    let again = create_file(&path, b"x").unwrap_err();
+    assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "short");
+    create_file(&dir.0.join("new.json"), b"x").unwrap();
+    assert!(write_file(&dir.0, b"x").is_err());
+    // Refused by the path alone: on Unix this is an ordinary relative name, nothing is opened.
+    let drive = Path::new(r"\\.\PhysicalDrive9");
+    assert!(write_file(drive, b"x").is_err());
+    assert!(create_file(drive, b"x").is_err());
+    assert!(!drive.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn writing_never_goes_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let dir = Dir::new("links");
+    let victim = dir.write("victim", "keep me");
+    let s = snapshot("PC", 1, vec![]);
+    let live = dir.0.join("live");
+    let file = live.join("PC.json");
+    std::fs::create_dir(&live).unwrap();
+
+    symlink(&victim, &file).unwrap();
+    assert!(write_live(&dir.0, &s).is_err());
+    assert!(write_file(&file, b"x").is_err());
+    assert!(create_file(&file, b"x").is_err());
+    let config = AlertConfig {
+        log_file: Some(file.clone()),
+        ..AlertConfig::default()
+    };
+    let alert = Alert {
+        unix: 0,
+        host: "h".into(),
+        rule: "r".into(),
+        message: "m".into(),
+    };
+    assert!(deliver(&config, &alert).is_err());
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::hard_link(&victim, &file).unwrap();
+    assert!(write_live(&dir.0, &s).is_err());
+
+    // A link to nothing must not create its target.
+    std::fs::remove_file(&file).unwrap();
+    symlink(dir.0.join("nowhere"), &file).unwrap();
+    assert!(write_live(&dir.0, &s).is_err());
+    assert!(!dir.0.join("nowhere").exists());
+
+    // The folder itself as a link.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_dir(&live).unwrap();
+    let elsewhere = dir.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, &live).unwrap();
+    assert!(write_live(&dir.0, &s).is_err());
+    assert!(!elsewhere.join("PC.json").exists());
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+
+    // The plain case: the folder is made, and the file is replaced each time.
+    std::fs::remove_file(&live).unwrap();
+    write_live(&dir.0, &s).unwrap();
+    let path = write_live(&dir.0, &s).unwrap();
+    assert_eq!(load_snapshot(&path), Ok(s));
+}
+
+#[test]
+fn a_temperature_limit_needs_the_sensor_of_what_is_loaded() {
+    let sensor = |id: &str| Reading {
+        id: id.into(),
+        ..temperature(50.0).remove(0)
+    };
+    let drive = [sensor("disk/temp/0")];
+    assert_eq!(missing_temperatures(true, true, &drive), ["CPU", "GPU"]);
+    let card = [sensor("gpu/temp/0")];
+    assert_eq!(missing_temperatures(true, true, &card), ["CPU"]);
+    let processor = [sensor("cpu/temp/package")];
+    assert_eq!(missing_temperatures(false, true, &processor), ["GPU"]);
+    assert!(missing_temperatures(true, false, &processor).is_empty());
+    assert!(missing_temperatures(false, false, &[]).is_empty());
+}
+
+#[test]
+fn a_report_from_the_future_is_listed_not_shown() {
+    let dir = Dir::new("future");
+    let now = super::now_unix();
+    let month = 30 * 86_400;
+    dir.save(&snapshot("A", now - 100, vec![]));
+    dir.save(&snapshot("A", now + month, vec![]));
+    dir.save(&snapshot("B", now + month, vec![]));
+    std::fs::create_dir(dir.0.join("live")).unwrap();
+    let live = |host: &str, at| export(&snapshot(host, at, vec![]), Format::Json);
+    dir.write("live/A.json", live("A", now + 3600));
+    dir.write("live/C.json", live("C", now + month));
+
+    let fleet = load_fleet(&dir.0, 0, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    let hosts: Vec<&str> = fleet.machines.iter().map(|m| m.host.as_str()).collect();
+    assert_eq!(hosts, ["A"]);
+    assert_eq!(fleet.machines[0].latest.taken_unix, now - 100);
+    assert_eq!(fleet.errors.len(), 3);
+    assert!(fleet.errors.iter().all(|e| e.1.contains("future")));
+    assert_eq!(fleet.machines[0].is_live(now), Some(false));
+    let rows = read_csv(&export_fleet(&fleet, Format::Csv));
+    assert!(!rows.iter().flatten().any(|cell| cell == "Live"));
+}
+
+#[test]
+fn a_flooded_folder_stops_at_the_limits() {
+    use super::fleet::{load_within, Limits, MAX_ERRORS};
+    let load = |dir: &Dir, limits: &Limits| {
+        load_within(limits, &dir.0, 0, &AtomicBool::new(false), &mut |_, _| {}).unwrap()
+    };
+    let all = Limits {
+        read: u64::MAX,
+        held: u64::MAX,
+        machines: 100,
+        results: 100,
+    };
+    let listed =
+        |fleet: &Fleet, what: &str| fleet.errors.iter().filter(|e| e.1.contains(what)).count();
+    let results = |fleet: &Fleet| {
+        fleet
+            .machines
+            .iter()
+            .map(|m| m.results.len())
+            .sum::<usize>()
+    };
+
+    let dir = Dir::new("flood");
+    let now = super::now_unix();
+    let mut size = 0;
+    for host in ["A", "B", "C"] {
+        let mut s = snapshot(host, now - 100, vec![]);
+        s.results = vec![result("x", 1.0, "u", "d"); 3];
+        size = std::fs::metadata(dir.save(&s)).unwrap().len();
+    }
+    let f = load(&dir, &Limits { machines: 2, ..all });
+    assert_eq!((f.machines.len(), listed(&f, "computers")), (2, 1));
+    let f = load(
+        &dir,
+        &Limits {
+            read: 2 * size,
+            ..all
+        },
+    );
+    assert_eq!((f.machines.len(), listed(&f, "bytes read")), (2, 1));
+    let held = size + 400;
+    let f = load(&dir, &Limits { held, ..all });
+    assert_eq!((f.machines.len(), listed(&f, "memory limit")), (1, 2));
+    let f = load(&dir, &Limits { results: 4, ..all });
+    assert_eq!((results(&f), listed(&f, "results left out")), (4, 2));
+
+    let dir = Dir::new("flood-changes");
+    let version = |at, v: &str| {
+        let rows: &[&[&str]] = &[&["app", v]];
+        let columns = ["Name", "Version"];
+        dir.save(&snapshot(
+            "A",
+            at,
+            vec![section("software/programs", &columns, rows)],
+        ))
+    };
+    version(now - 200, "1");
+    let size = std::fs::metadata(version(now - 100, "2")).unwrap().len();
+    let f = load(
+        &dir,
+        &Limits {
+            held: size + 10,
+            ..all
+        },
+    );
+    assert!(f.machines[0].changes.is_empty());
+    assert_eq!(listed(&f, "changes left out"), 1);
+
+    let dir = Dir::new("flood-errors");
+    for i in 0..MAX_ERRORS + 5 {
+        dir.write(&format!("{i}.json"), "x");
+    }
+    let f = load(&dir, &all);
+    assert_eq!(f.errors.len(), MAX_ERRORS + 1);
+    assert!(f.errors[MAX_ERRORS].1.starts_with("5 more"));
 }

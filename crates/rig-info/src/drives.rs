@@ -81,7 +81,8 @@ pub fn health(d: &Drive, require_awake: bool) -> Result<Health, Fail> {
                 _ => {}
             }
             let data = dev.read(0xD0)?;
-            Ok(smart::ata(&data, dev.read(0xD1).ok().as_ref()))
+            let thresholds = dev.read(0xD1).ok();
+            Ok(smart::ata(&data, thresholds.as_ref(), &d.model))
         }
         "RAID" => Err(Fail::Other("Not reachable behind the RAID driver".into())),
         _ => Err(Fail::Other("No SMART data for this bus".into())),

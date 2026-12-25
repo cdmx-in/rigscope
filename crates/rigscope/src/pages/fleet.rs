@@ -127,11 +127,10 @@ fn problems(m: &Machine) -> String {
     .join(", ")
 }
 
-/// A live file older than a minute is stale.
 fn live(m: &Machine, now: u64) -> &'static str {
-    match &m.live {
-        Some(l) if now.saturating_sub(l.taken_unix) <= 60 => "Live",
-        Some(_) => "Stale",
+    match m.is_live(now) {
+        Some(true) => "Live",
+        Some(false) => "Stale",
         None => "Not reporting",
     }
 }

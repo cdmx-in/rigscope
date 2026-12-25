@@ -319,11 +319,7 @@ fn scene_card(ui: &mut Ui, scene: (&str, &str, &str), selected: bool) -> egui::R
 
 fn controls(app: &mut App, ui: &mut Ui) {
     let busy = app.heavy.is_some();
-    let has_temp = app
-        .feed
-        .latest
-        .iter()
-        .any(|r| r.id.starts_with("gpu/temp/"));
+    let mut limit = None;
     let adapters = app.gpu.adapters.clone().unwrap_or_default();
     widgets::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -383,11 +379,12 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 &mut app.gpu.minutes,
                 &[(5, "5 min"), (15, "15 min"), (30, "30 min"), (0, "None")],
             );
-            stress::temperature_limit(
+            limit = stress::temperature_limit(
                 ui,
                 "gpu-max-temp",
                 &mut app.gpu.max_temp,
-                has_temp,
+                (false, true),
+                &app.feed.latest,
                 app.settings.fahrenheit,
             );
             stress::full_load_warning(ui);
@@ -403,7 +400,7 @@ fn controls(app: &mut App, ui: &mut Ui) {
             if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Start stress test")
                 .clicked()
             {
-                start_stress(app, has_temp);
+                start_stress(app, limit);
             }
         } else if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Run benchmark")
             .clicked()
@@ -431,7 +428,7 @@ fn start_bench(app: &mut App) {
     benchmarks::start(app, app.gpu.last.clone());
 }
 
-fn start_stress(app: &mut App, has_temp: bool) {
+fn start_stress(app: &mut App, limit: Option<f64>) {
     app.gpu.history.clear();
     let g = &app.gpu;
     let config = StressConfig {
@@ -444,7 +441,6 @@ fn start_stress(app: &mut App, has_temp: bool) {
         duration: (g.minutes > 0).then(|| Duration::from_secs(u64::from(g.minutes) * 60)),
         ..StressConfig::default()
     };
-    let limit = has_temp.then_some(g.max_temp);
     stress::start(app, config, Page::Gpu, limit);
 }
 

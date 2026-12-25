@@ -78,10 +78,10 @@ fn log_panics(dir: PathBuf) {
         default(info);
         let _ = std::fs::create_dir_all(&dir)
             .and_then(|()| {
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(dir.join("crash.log"))
+                rig_report::open_file(
+                    &dir.join("crash.log"),
+                    std::fs::OpenOptions::new().create(true).append(true),
+                )
             })
             .and_then(|mut f| writeln!(f, "{} {info}", app::now_unix()));
     }));

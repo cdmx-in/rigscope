@@ -4,7 +4,7 @@ use clap::Args;
 use rig_bench::{Bench, Options, ScanProgress, Stress, StressConfig};
 use rig_core::{BenchResult, Reading, ReadingKind, Section, Snapshot};
 use rig_report::*;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -140,11 +140,13 @@ fn inventory(only: &[String]) -> Vec<Section> {
     sections
 }
 
-fn write_file(path: &Path, text: &str) -> Result<(), String> {
+/// `new`: the name carries a time, so nothing may be there already.
+fn write_output(path: &Path, text: &str, new: bool) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent); // a failure shows up in the write
     }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    let write = if new { create_file } else { write_file };
+    write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Host and time as `file_name` writes them, safe in a path.
@@ -164,7 +166,8 @@ fn save(out: &str, format: Option<Format>, s: &Snapshot) -> Result<(), String> {
     }
     let (host, time) = host_and_time(s);
     let mut path = PathBuf::from(out.replace("{host}", &host).replace("{time}", &time));
-    let format = if path.is_dir() || out.ends_with(['/', '\\']) {
+    let folder = path.is_dir() || out.ends_with(['/', '\\']);
+    let format = if folder {
         let format = format.unwrap_or(Format::Json);
         path.push(file_name(s, format.ext()));
         format
@@ -173,7 +176,7 @@ fn save(out: &str, format: Option<Format>, s: &Snapshot) -> Result<(), String> {
             format!("{out}: end the name in .html, .csv, .json, .xml or .txt, or give --format")
         })?
     };
-    write_file(&path, &export(s, format))?;
+    write_output(&path, &export(s, format), folder || out.contains("{time}"))?;
     eprintln!("Wrote {}", path.display());
     Ok(())
 }
@@ -322,7 +325,7 @@ fn bench(args: BenchArgs) -> Result<bool, String> {
     if let Some(dir) = &args.share {
         let snapshot = new_snapshot(sections, Vec::new(), results);
         let path = dir.join(file_name(&snapshot, "json"));
-        write_file(&path, &export(&snapshot, Format::Json))?;
+        write_output(&path, &export(&snapshot, Format::Json), true)?;
         eprintln!("Wrote {}", path.display());
     }
     Ok(failed)
@@ -399,8 +402,11 @@ fn stress(args: StressArgs) -> Result<bool, String> {
     let cancel = cancel();
     let mut sensors = rig_info::Sensors::new();
     std::thread::sleep(Duration::from_millis(300));
-    if hottest(&sensors.read()).is_none() {
-        eprintln!("Warning: no temperature sensor, so --max-temp cannot protect this machine.");
+    let cpu = config.cpu || config.fpu || config.cache || config.memory_mib > 0;
+    for part in missing_temperatures(cpu, config.gpu, &sensors.read()) {
+        eprintln!(
+            "Warning: no {part} temperature sensor, so --max-temp cannot protect the {part}."
+        );
     }
     if writes_disk {
         eprintln!("Long disk write tests wear out an SSD.");
@@ -504,12 +510,11 @@ impl Log {
         let fail = |e: std::io::Error| format!("{}: {e}", path.display());
         let columns: Vec<String> = readings.iter().map(|r| r.id.clone()).collect();
         let header = csv_line(std::iter::once("time").chain(columns.iter().map(String::as_str)));
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .open(path)
-            .map_err(fail)?;
+        let mut file = open_file(
+            path,
+            OpenOptions::new().read(true).append(true).create(true),
+        )
+        .map_err(fail)?;
         let mut first = String::new();
         BufReader::new(&file).read_line(&mut first).map_err(fail)?;
         if first.is_empty() {
@@ -573,10 +578,7 @@ fn watch(args: WatchArgs) -> Result<bool, String> {
         }
         if let Some(dir) = &args.share {
             // A share may be away for a while: say so and carry on.
-            let path = dir
-                .join("live")
-                .join(format!("{}.json", host_and_time(&now).0));
-            if let Err(e) = write_file(&path, &export(&now, Format::Json)) {
+            if let Err(e) = write_live(dir, &now) {
                 eprintln!("{}", clean(&e));
             }
         }
@@ -668,7 +670,7 @@ pub fn run(command: Command) -> Result<bool, String> {
             };
             let text = export_fleet(&fleet(&dir, days)?, format);
             match out {
-                Some(path) => write_file(&path, &text)?,
+                Some(path) => write_output(&path, &text, false)?,
                 None => print(&text)?,
             }
         }
@@ -680,4 +682,39 @@ pub fn run(command: Command) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_keeps_time_stamped_reports_and_refuses_devices() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/rigscope-cli-test/save-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = new_snapshot(Vec::new(), Vec::new(), Vec::new());
+        let to = |name: &str| format!("{}/{name}", dir.display());
+
+        // A fixed name is replaced; a folder or {time} gives a name that is never written over.
+        for _ in 0..2 {
+            save(&to("report.json"), None, &s).unwrap();
+        }
+        for out in [to(""), to("{host}-{time}.json")] {
+            save(&out, None, &s).unwrap();
+            assert!(save(&out, None, &s).is_err(), "{out}");
+        }
+        // Refused by the path alone: on Unix this is an ordinary relative name, nothing is opened.
+        assert!(save(r"\\.\PhysicalDrive9", Some(Format::Json), &s).is_err());
+        assert!(!Path::new(r"\\.\PhysicalDrive9").exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("report.json"), dir.join("link.json")).unwrap();
+            assert!(save(&to("link.json"), None, &s).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

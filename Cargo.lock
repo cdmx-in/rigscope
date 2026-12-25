@@ -3409,6 +3409,7 @@ name = "rig-report"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "libc",
  "rig-core",
  "serde",
  "serde_json",

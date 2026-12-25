@@ -7,6 +7,7 @@ use crate::store::{Settings, ThemeChoice};
 use eframe::egui::{self, accesskit::Role, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
+use rig_core::{Reading, ReadingKind};
 
 fn app(demo: bool) -> Harness<'static, App> {
     let mut harness = Harness::builder()
@@ -185,8 +186,58 @@ fn keyboard_switches_pages() {
 
 #[test]
 fn settings_from_an_older_version_keep_what_they_have() {
-    let old = Settings::parse(r#"{"fahrenheit": true, "gone": 1}"#);
+    let old = Settings::parse(r#"{"fahrenheit": true, "gone": 1}"#).unwrap();
     assert!(old.fahrenheit && old.theme == ThemeChoice::System && old.poll_seconds == 1);
     assert_eq!(old.alerts, Settings::default().alerts);
-    assert_eq!(Settings::parse("not json"), Settings::default());
+    assert!(Settings::parse("not json").is_err());
+}
+
+#[test]
+fn each_part_without_a_temperature_sensor_is_named_before_a_stress_test() {
+    let mut h = app(true);
+    let sensor = |id: &str| Reading {
+        id: id.into(),
+        label: id.into(),
+        kind: ReadingKind::Temperature,
+        value: 40.0,
+    };
+    let warnings = |h: &Harness<'_, App>| {
+        ["CPU not protected", "GPU not protected"].map(|label| h.query_by_label(label).is_some())
+    };
+    // Only the graphics card reports one: a processor test is not covered.
+    let app = h.state_mut();
+    app.page = Page::Stability;
+    app.stress.gpu = true;
+    app.feed.latest = vec![sensor("gpu/temp/0")];
+    h.run_steps(3);
+    assert_eq!(warnings(&h), [true, false]);
+    h.state_mut().feed.latest = vec![sensor("cpu/temp/package")];
+    h.run_steps(3);
+    assert_eq!(warnings(&h), [false, true]);
+    // The graphics page, with a processor sensor only.
+    let app = h.state_mut();
+    app.page = Page::Gpu;
+    app.gpu.stress_mode = true;
+    h.run_steps(3);
+    assert_eq!(warnings(&h), [false, true]);
+}
+
+#[test]
+fn the_overview_says_why_a_drive_is_rated_as_it_is() {
+    let mut h = app(true);
+    let long = "Windows summary only, details need administrator";
+    let app = h.state_mut();
+    app.page = Page::Overview;
+    let sections = std::sync::Arc::make_mut(&mut app.sections);
+    let smart = sections.iter_mut().find(|s| s.id == "hardware/smart");
+    smart.expect("sample drives").rows[0][2] = long.into();
+    h.run_steps(3);
+    let width = h.ctx.content_rect().right();
+    for text in [long, "8 reallocated sectors"] {
+        let drawn = h.get_by_label(text).rect();
+        assert!(drawn.right() <= width, "{text}: {drawn:?}");
+    }
+    h.get_by_label("8 reallocated sectors").scroll_to_me();
+    h.run_steps(4);
+    dump(&mut h, "overview-drive-reason");
 }
