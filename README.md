@@ -1,0 +1,134 @@
+# Rigscope
+
+Hardware information, sensors, benchmarks, GPU tests, stress tests and fleet audit for Windows and Linux. One window (`rigscope`) and one command line tool (`rigscope-cli`). No installer, no account, no telemetry.
+
+![Overview: processor and graphics load, this computer, drive health and last results](docs/images/overview.png)
+![Benchmarks: a result and where it fits among other machines](docs/images/benchmarks.png)
+![Stability test: passed, with temperature, load and clock over time](docs/images/stability.png)
+
+The pictures show invented sample data (`rigscope --demo`).
+
+## What it does
+
+| Area | In short |
+|---|---|
+| Inventory | Processor, board, memory, graphics, monitors, drives and SMART, PCI and USB devices, programs, services, users, shares, events |
+| Sensors | Temperatures, load, clocks, fans, power; minimum, maximum, average; graphs; CSV log; a small always-on-top window |
+| Benchmarks | CPU, FPU, cache and memory (read, write, copy, latency), disk, GPU compute, four render scenes |
+| Where it fits | Each result next to your other machines, earlier runs, published specifications and maker ratings (named as such) and your own reference files |
+| Stress tests | CPU, FPU, cache, memory, disk, GPU and video memory; every result is checked; a temperature limit stops the run |
+| Drive scan | Reads every block and maps slow and unreadable ones. Never writes to the drive |
+| Monitor test | Full screen patterns for dead pixels, geometry, tone and sharpness |
+| Fleet | Compare two snapshots, audit a folder of snapshots from many computers, alerts |
+
+## Download
+
+Take the archive for your system from the releases page, unpack it anywhere and run it. `SHA256SUMS` lists the checksums. Windows 10 or later (x86-64), or a current 64-bit Linux desktop.
+
+The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Choose **More info**, then **Run anyway**, after checking the checksum.
+
+## First steps
+
+1. Start `rigscope`. **Overview** fills in within a few seconds.
+2. **Benchmarks**, then **Run all**. Close other programs first. Disk tests write a temporary file into the folder shown on the page and remove it.
+3. To see where your results fit among your own machines, choose a results folder in **Settings** and press **Share result** on each of them.
+4. **Stability**: choose what to stress, press **Start test**. Save your work first; this runs the hardware at full load. "Passed" means the time limit was reached, work was verified and nothing was wrong. Anything else is not a pass.
+
+Keys: `Ctrl+1` to `Ctrl+9` change page, `Ctrl+F` filters a table, `F5` reads the computer again, `F11` shows the GPU test full screen, `Esc` leaves.
+
+`rigscope --page benchmarks`, `--theme dark|light` and `--size 1280x800` set up the window from a shortcut.
+
+## Administrator rights and PawnIO
+
+Rigscope runs as a normal user. What needs more says so where it matters, and **System, Access** lists it.
+
+| For | Needs |
+|---|---|
+| SMART details of some drives, raw drive tests, drive scan of a whole drive | Administrator (Linux: root) |
+| CPU temperature, voltage and power on Windows | Administrator and the [PawnIO](https://pawnio.eu) driver (`winget install namazso.PawnIO`) |
+
+Windows: **Restart as administrator** appears where it helps. Linux: the page shows the `sudo` command to use instead. Rigscope never installs a driver. Without a CPU temperature sensor the temperature limit of the stress test cannot protect the processor, and the page says so.
+
+The executables contain two signed [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (release 0.2.12, unmodified, LGPL-2.1-or-later, source at that repository).
+
+## Command line
+
+| Command | Does |
+|---|---|
+| `rigscope-cli info` | Print the inventory (`--only hardware/`, `--format json`) |
+| `rigscope-cli report --out report.html` | Save a report as HTML, CSV, JSON, XML or text; `--bench` adds results |
+| `rigscope-cli sensors` | Read all sensors once |
+| `rigscope-cli bench` | Run benchmarks (`bench --list`, `bench ram-read cpu-aes`, `--group gpu`) |
+| `rigscope-cli rank snapshot.json --share DIR` | Show where saved results fit |
+| `rigscope-cli stress --cpu --memory 4096 --minutes 30` | Stress test with verification |
+| `rigscope-cli scan PATH` | Read every block of a file or drive |
+| `rigscope-cli compare old.json new.json` | List what changed |
+| `rigscope-cli convert snapshot.json --out report.html` | Change the format |
+| `rigscope-cli fleet DIR` | Audit a folder of snapshots |
+| `rigscope-cli watch --share DIR` | Log sensors, raise alerts, publish live readings |
+| `rigscope-cli rules` | Print the default alert rules |
+
+Exit codes: `0` done; `1` done and something was found (differences, a failed test, bad blocks); `2` could not run.
+
+## Audit many computers, in 4 steps
+
+1. **Create a share**, for example `\\server\audit$`. Give *Domain Computers* the right to create files and nothing else (no reading, no changing), and administrators the right to read. A computer can then add its own report and cannot see or alter the others.
+2. If you also want live readings, create the folder `live` inside it and give *Domain Computers* modify rights **on that folder only**; each computer keeps overwriting its own file there.
+3. **Schedule the report** on every computer, as SYSTEM (through Group Policy or once by hand). `{host}` and `{time}` are filled in; naming the file this way means the computer needs no right to read the share:
+
+   ```
+   schtasks /create /tn Rigscope /ru SYSTEM /sc daily /st 12:00 /tr "\"C:\Program Files\Rigscope\rigscope-cli.exe\" report --out \\server\audit$\{host}_{time}.json"
+   ```
+
+4. **Open the folder** in Rigscope under **Audit**: computers, distribution of systems, processors and memory, software counts, changes since the last report, and files that could not be read.
+
+Snapshots contain serial numbers, user names and the list of installed software. Treat the share accordingly.
+
+## Alerts
+
+The window watches the rules on **Alerts** while it is open. For unattended use, save the rules file (or `rigscope-cli rules > rules.json`), set a command in it and run `rigscope-cli watch --rules rules.json`. The command is started without a shell, only ever from your local rules file, with `RIGSCOPE_HOST`, `RIGSCOPE_RULE` and `RIGSCOPE_MESSAGE` set:
+
+```json
+"command": ["powershell", "-NoProfile", "-File", "C:\\Tools\\notify.ps1"]
+```
+
+```powershell
+# notify.ps1: post the alert to a chat webhook
+$body = @{ text = "$env:RIGSCOPE_HOST - $env:RIGSCOPE_MESSAGE" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'https://chat.example/webhook' -ContentType 'application/json' -Body $body
+```
+
+`log_file` in the same file appends one line per alert.
+
+## Another computer
+
+Rigscope opens no network port. Use what you already manage and log:
+
+```
+ssh host rigscope-cli report --out - > host.json
+Invoke-Command -ComputerName host { & 'C:\Program Files\Rigscope\rigscope-cli.exe' report --out '\\server\audit$\{host}_{time}.json' }
+```
+
+## What it does not do, and why
+
+- **No remote control** (screen, files, shutdown). An always-on channel with administrator rights on every PC is one flaw away from giving up the network. Remote Desktop, PowerShell Remoting, SSH and Intune already do this well.
+- **No bundled score database and no invented numbers.** Scores are only comparable with other Rigscope results, not with other tools: the kernels differ.
+- **No in-game overlay.** Hooking into games triggers anti-cheat software.
+- **No colour accuracy measurement**: that needs a colorimeter.
+- **No vendor LCD or RGB support**, tray icon, installer or other languages yet.
+
+## Build
+
+Rust 1.100.1, pinned in `rust-toolchain.toml`.
+
+```
+cargo build --release
+```
+
+Linux needs a Vulkan driver to run the window (`mesa-vulkan-drivers` or the graphics card's own) and `libxkbcommon-x11-0` on X11. Cross-build for Windows from Linux: `cargo build --release --target x86_64-pc-windows-gnu` with `gcc-mingw-w64` installed.
+
+`rigscope --demo --screenshot all DIR` saves every page and state as PNG; `cargo test` includes window tests that need no display.
+
+## Licence
+
+To be decided by the owner. The fonts (IBM Plex) are under the SIL Open Font License, see `crates/rigscope/assets/fonts/OFL.txt`.

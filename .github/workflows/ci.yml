@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Software Vulkan and a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libxkbcommon-x11-0
+
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+        env:
+          RIGSCOPE_SOFTWARE_GPU: "1"
+          RIGSCOPE_UI_DUMP: out/ui
+      - run: cargo build --release --locked
+
+      - name: Command line smoke test
+        run: |
+          mkdir -p out
+          cli=target/release/rigscope-cli
+          $cli info > out/info.txt
+          $cli sensors --json > out/sensors.txt
+          for f in html json csv xml; do $cli report --out "out/report.$f"; done
+          $cli compare out/report.json out/report.json
+          $cli bench ram-read cpu-aes disk-seq1m-q1t1-read --seconds 0.5 --json > out/bench.txt
+          $cli stress --cpu --memory 64 --minutes 0.1
+          $cli scan out/report.html
+          $cli fleet out
+
+      - name: The report has content
+        run: |
+          ids="summary hardware/cpu system/os"
+          if [ "$RUNNER_OS" = Windows ]; then ids="$ids software/programs system/services"; fi
+          for id in $ids; do
+            jq -e --arg id "$id" 'any(.sections[]; .id == $id and (.rows | length > 0))' out/report.json > /dev/null \
+              || { echo "report.json: $id is missing or empty"; exit 1; }
+          done
+
+      - name: GPU smoke test (software rendering may answer "too slow")
+        continue-on-error: true
+        env:
+          RIGSCOPE_SOFTWARE_GPU: "1"
+        run: target/release/rigscope-cli bench gpu-fp32 render-fill --seconds 1
+
+      - name: Screenshots with sample data and with the runner's own
+        run: |
+          run() {
+            if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1920x1200x24" "$@"; else "$@"; fi
+          }
+          run target/release/rigscope --demo --screenshot all out/demo
+          run target/release/rigscope --screenshot all out/real
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rigscope-${{ runner.os }}
+          path: |
+            target/release/rigscope
+            target/release/rigscope-cli
+            target/release/rigscope.exe
+            target/release/rigscope-cli.exe
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ runner.os }}
+          path: out
+          if-no-files-found: ignore

@@ -1,0 +1,64 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="rigscope-$GITHUB_REF_NAME-$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-x86_64"
+          mkdir -p "dist/$name"
+          cp README.md "dist/$name/"
+          cp crates/rigscope/assets/fonts/OFL.txt "dist/$name/FONT-LICENSE.txt"
+          cp crates/rig-info/assets/pawnio/README "dist/$name/PAWNIO-MODULES.txt"
+          cp crates/rig-info/assets/pawnio/COPYING "dist/$name/PAWNIO-MODULES-LICENSE.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/rigscope.exe target/release/rigscope-cli.exe "dist/$name/"
+            (cd dist && 7z a "$name.zip" "$name")
+          else
+            cp target/release/rigscope target/release/rigscope-cli "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ runner.os }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+      - name: Checksums and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes -- *
