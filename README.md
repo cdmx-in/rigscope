@@ -67,7 +67,7 @@ Take the archive for your system from the [latest release](https://github.com/cd
 | System | File |
 |---|---|
 | 🪟 Windows 10 or later, x86-64 | `rigscope-<version>-windows-x86_64.zip` |
-| 🐧 Current 64-bit Linux desktop | `rigscope-<version>-linux-x86_64.tar.gz` |
+| 🐧 Linux desktop, x86-64, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, RHEL 10 or later) | `rigscope-<version>-linux-x86_64.tar.gz` |
 
 `SHA256SUMS` lists the checksums. The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Check the checksum, then choose **More info** and **Run anyway**.
 
