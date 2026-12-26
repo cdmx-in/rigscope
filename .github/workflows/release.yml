@@ -25,6 +25,7 @@ jobs:
           name="rigscope-$GITHUB_REF_NAME-$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-x86_64"
           mkdir -p "dist/$name"
           cp README.md "dist/$name/"
+          python scripts/third_party.py > "dist/$name/THIRD-PARTY-LICENSES.txt"
           cp crates/rigscope/assets/fonts/OFL.txt "dist/$name/FONT-LICENSE.txt"
           cp crates/rig-info/assets/pawnio/README "dist/$name/PAWNIO-MODULES.txt"
           cp crates/rig-info/assets/pawnio/COPYING "dist/$name/PAWNIO-MODULES-LICENSE.txt"

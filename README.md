@@ -175,7 +175,7 @@ Linux needs a Vulkan driver to run the window (`mesa-vulkan-drivers` or the grap
 
 ## 📄 Licence
 
-No licence has been chosen for Rigscope's own code yet. The bundled parts keep theirs: the IBM Plex fonts are under the [SIL Open Font License](crates/rigscope/assets/fonts/OFL.txt), the two PawnIO modules under [LGPL-2.1-or-later](crates/rig-info/assets/pawnio/COPYING).
+No licence has been chosen for Rigscope's own code yet. The bundled parts keep theirs: the IBM Plex fonts are under the [SIL Open Font License](crates/rigscope/assets/fonts/OFL.txt), the two PawnIO modules under [LGPL-2.1-or-later](crates/rig-info/assets/pawnio/COPYING). Each release archive carries the notices of the Rust libraries in `THIRD-PARTY-LICENSES.txt`.
 
 ---
 
