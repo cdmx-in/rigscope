@@ -59,6 +59,9 @@ fn enumerate() -> Vec<wgpu::Adapter> {
     catch_unwind(|| {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: BACKENDS,
+            // No object labels: the Vulkan loader can segfault naming one while another
+            // instance comes or goes. Only debug builds ask for them (seen in CI tests).
+            flags: wgpu::InstanceFlags::from_build_config().difference(wgpu::InstanceFlags::DEBUG),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let mut all = pollster::block_on(instance.enumerate_adapters(BACKENDS));
