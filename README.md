@@ -1,33 +1,77 @@
-# Rigscope
-
-Hardware information, sensors, benchmarks, GPU tests, stress tests and fleet audit for Windows and Linux. One window (`rigscope`) and one command line tool (`rigscope-cli`). No installer, no account, no telemetry.
+<p align="center"><img src="crates/rigscope/assets/icon.svg" width="96" alt=""></p>
+<h1 align="center">Rigscope</h1>
+<p align="center">
+  <b>See what is inside a PC, measure it, and load it until you know it is stable.</b><br>
+  Hardware information, sensors, benchmarks, GPU and stress tests, drive health and fleet audit for Windows and Linux.
+</p>
+<p align="center">
+  <a href="https://github.com/cdmx-in/rigscope/actions/workflows/ci.yml"><img src="https://github.com/cdmx-in/rigscope/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/cdmx-in/rigscope/releases/latest"><img src="https://img.shields.io/github/v/release/cdmx-in/rigscope?color=38BDD6" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6" alt="Windows and Linux">
+  <img src="https://img.shields.io/badge/Rust-1.100-DEA584?logo=rust&logoColor=white" alt="Rust 1.100">
+  <img src="https://img.shields.io/badge/GPU-wgpu-5E5CE6" alt="wgpu">
+  <img src="https://img.shields.io/badge/telemetry-none-2EA44F" alt="No telemetry">
+</p>
+<p align="center">
+  <a href="https://github.com/cdmx-in/rigscope/releases/latest"><b>⬇️ Download</b></a> ·
+  <a href="#-screenshots">📸 Screenshots</a> ·
+  <a href="#-command-line">💻 Command line</a> ·
+  <a href="#-audit-many-computers">🏢 Fleet audit</a> ·
+  <a href="#%EF%B8%8F-build">🛠️ Build</a>
+</p>
 
 ![Overview: processor and graphics load, this computer, drive health and last results](docs/images/overview.png)
-![Benchmarks: a result and where it fits among other machines](docs/images/benchmarks.png)
-![Stability test: passed, with temperature, load and clock over time](docs/images/stability.png)
 
-The pictures show invented sample data (`rigscope --demo`).
+One window (`rigscope`) and one command line tool (`rigscope-cli`). No installer, no account, no telemetry. The screenshots show invented sample data (`rigscope --demo`).
 
-## What it does
+> [!IMPORTANT]
+> **Early release.** Rigscope has run on Linux and on GitHub's Windows virtual machine, not yet on a physical Windows PC, and its GPU tests only on a software renderer. Reports from real hardware are welcome in the [issues](https://github.com/cdmx-in/rigscope/issues). Snapshots contain serial numbers and user names, so check a file before attaching it.
 
-| Area | In short |
+## ✨ What it does
+
+| | Area | In short |
+|---|---|---|
+| 🧩 | **Inventory** | Processor, board, memory, graphics, monitors, drives and SMART, PCI and USB devices, programs, services, users, shares, events |
+| 🌡️ | **Sensors** | Temperatures, load, clocks, fans, power; minimum, maximum, average; graphs; CSV log; a small always-on-top window |
+| 📊 | **Benchmarks** | 51 tests: CPU, FPU, cache and memory (read, write, copy, latency), disk, GPU compute, four render scenes |
+| 🏁 | **Where it fits** | Each result next to your other machines, earlier runs, published specifications and maker ratings (named as such) and your own reference files |
+| 🔥 | **Stress tests** | CPU, FPU, cache, memory, disk, GPU and video memory; every result is checked; a temperature limit stops the run |
+| 💽 | **Drive scan** | Reads every block and maps slow and unreadable ones. Never writes to the drive |
+| 🖥️ | **Monitor test** | Full screen patterns for dead pixels, geometry, tone and sharpness |
+| 🏢 | **Fleet** | Compare two snapshots, audit a folder of snapshots from many computers, alerts |
+
+## 📸 Screenshots
+
+| Benchmarks and ranking | Live sensors |
 |---|---|
-| Inventory | Processor, board, memory, graphics, monitors, drives and SMART, PCI and USB devices, programs, services, users, shares, events |
-| Sensors | Temperatures, load, clocks, fans, power; minimum, maximum, average; graphs; CSV log; a small always-on-top window |
-| Benchmarks | CPU, FPU, cache and memory (read, write, copy, latency), disk, GPU compute, four render scenes |
-| Where it fits | Each result next to your other machines, earlier runs, published specifications and maker ratings (named as such) and your own reference files |
-| Stress tests | CPU, FPU, cache, memory, disk, GPU and video memory; every result is checked; a temperature limit stops the run |
-| Drive scan | Reads every block and maps slow and unreadable ones. Never writes to the drive |
-| Monitor test | Full screen patterns for dead pixels, geometry, tone and sharpness |
-| Fleet | Compare two snapshots, audit a folder of snapshots from many computers, alerts |
+| ![Benchmarks: cache and memory results and where one fits](docs/images/benchmarks.png) | ![Sensors: temperature and load graphs with minimum, maximum and average](docs/images/sensors.png) |
+| **Stability test** | **Drive scan** |
+| ![Stability test: passed, with load, temperature and clock over time](docs/images/stability.png) | ![Drive scan: block map with slow and unreadable blocks](docs/images/drive-scan.png) |
+| **Fleet audit** | **Light theme** |
+| ![Audit: a table of computers with their hardware and problems](docs/images/audit.png) | ![Overview in the light theme](docs/images/overview-light.png) |
 
-## Download
+## 🎮 GPU render tests
 
-Take the archive for your system from the releases page, unpack it anywhere and run it. `SHA256SUMS` lists the checksums. Windows 10 or later (x86-64), or a current 64-bit Linux desktop.
+Four original scenes, each with artifact checking. These frames were drawn by the tests themselves.
 
-The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Choose **More info**, then **Run anyway**, after checking the checksum.
+| Fur torus | Fractal |
+|---|---|
+| ![Fur torus scene](docs/images/render-fur.png) | ![Ray marched fractal scene](docs/images/render-fractal.png) |
+| **Geometry** | **Fill rate** |
+| ![Tunnel of knots scene](docs/images/render-geometry.png) | ![Blended layers scene](docs/images/render-fill.png) |
 
-## First steps
+## ⬇️ Download
+
+Take the archive for your system from the [latest release](https://github.com/cdmx-in/rigscope/releases/latest), unpack it anywhere and run it.
+
+| System | File |
+|---|---|
+| 🪟 Windows 10 or later, x86-64 | `rigscope-<version>-windows-x86_64.zip` |
+| 🐧 Current 64-bit Linux desktop | `rigscope-<version>-linux-x86_64.tar.gz` |
+
+`SHA256SUMS` lists the checksums. The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Check the checksum, then choose **More info** and **Run anyway**.
+
+## 🚀 First steps
 
 1. Start `rigscope`. **Overview** fills in within a few seconds.
 2. **Benchmarks**, then **Run all**. Close other programs first. Disk tests write a temporary file into the folder shown on the page and remove it.
@@ -38,7 +82,7 @@ Keys: `Ctrl+1` to `Ctrl+9` change page, `Ctrl+F` filters a table, `F5` reads the
 
 `rigscope --page benchmarks`, `--theme dark|light` and `--size 1280x800` set up the window from a shortcut.
 
-## Administrator rights and PawnIO
+## 🔑 Administrator rights and PawnIO
 
 Rigscope runs as a normal user. What needs more says so where it matters, and **System, Access** lists it.
 
@@ -51,7 +95,7 @@ Windows: **Restart as administrator** appears where it helps. Linux: the page sh
 
 The executables contain two signed [PawnIO modules](https://github.com/namazso/PawnIO.Modules) (release 0.2.12, unmodified, LGPL-2.1-or-later, source at that repository).
 
-## Command line
+## 💻 Command line
 
 | Command | Does |
 |---|---|
@@ -70,7 +114,7 @@ The executables contain two signed [PawnIO modules](https://github.com/namazso/P
 
 Exit codes: `0` done; `1` done and something was found (differences, a failed test, bad blocks); `2` could not run.
 
-## Audit many computers, in 4 steps
+## 🏢 Audit many computers
 
 1. **Create a share**, for example `\\server\audit$`. Give *Domain Computers* the right to create files and nothing else (no reading, no changing), and administrators the right to read. A computer can then add its own report and cannot see or alter the others.
 2. If you also want live readings, create the folder `live` inside it and give *Domain Computers* modify rights **on that folder only**; each computer keeps overwriting its own file there.
@@ -84,7 +128,7 @@ Exit codes: `0` done; `1` done and something was found (differences, a failed te
 
 Snapshots contain serial numbers, user names and the list of installed software. Treat the share accordingly.
 
-## Alerts
+## 🔔 Alerts
 
 The window watches the rules on **Alerts** while it is open. For unattended use, save the rules file (or `rigscope-cli rules > rules.json`), set a command in it and run `rigscope-cli watch --rules rules.json`. The command is started without a shell, only ever from your local rules file, with `RIGSCOPE_HOST`, `RIGSCOPE_RULE` and `RIGSCOPE_MESSAGE` set:
 
@@ -100,7 +144,7 @@ Invoke-RestMethod -Method Post -Uri 'https://chat.example/webhook' -ContentType 
 
 `log_file` in the same file appends one line per alert.
 
-## Another computer
+## 🔌 Another computer
 
 Rigscope opens no network port. Use what you already manage and log:
 
@@ -109,7 +153,7 @@ ssh host rigscope-cli report --out - > host.json
 Invoke-Command -ComputerName host { & 'C:\Program Files\Rigscope\rigscope-cli.exe' report --out '\\server\audit$\{host}_{time}.json' }
 ```
 
-## What it does not do, and why
+## 🚫 What it does not do, and why
 
 - **No remote control** (screen, files, shutdown). An always-on channel with administrator rights on every PC is one flaw away from giving up the network. Remote Desktop, PowerShell Remoting, SSH and Intune already do this well.
 - **No bundled score database and no invented numbers.** Scores are only comparable with other Rigscope results, not with other tools: the kernels differ.
@@ -117,7 +161,7 @@ Invoke-Command -ComputerName host { & 'C:\Program Files\Rigscope\rigscope-cli.ex
 - **No colour accuracy measurement**: that needs a colorimeter.
 - **No vendor LCD or RGB support**, tray icon, installer or other languages yet.
 
-## Build
+## 🛠️ Build
 
 Rust 1.100.1, pinned in `rust-toolchain.toml`.
 
@@ -129,6 +173,10 @@ Linux needs a Vulkan driver to run the window (`mesa-vulkan-drivers` or the grap
 
 `rigscope --demo --screenshot all DIR` saves every page and state as PNG; `cargo test` includes window tests that need no display.
 
-## Licence
+## 📄 Licence
 
-To be decided by the owner. The fonts (IBM Plex) are under the SIL Open Font License, see `crates/rigscope/assets/fonts/OFL.txt`.
+No licence has been chosen for Rigscope's own code yet. The bundled parts keep theirs: the IBM Plex fonts are under the [SIL Open Font License](crates/rigscope/assets/fonts/OFL.txt), the two PawnIO modules under [LGPL-2.1-or-later](crates/rig-info/assets/pawnio/COPYING). Each release archive carries the notices of the Rust libraries in `THIRD-PARTY-LICENSES.txt`.
+
+---
+
+<p align="center">Made by <a href="https://cdmx.in">CodeMax IT Solutions</a></p>
