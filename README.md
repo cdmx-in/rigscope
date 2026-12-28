@@ -13,7 +13,10 @@
   <img src="https://img.shields.io/badge/telemetry-none-2EA44F" alt="No telemetry">
 </p>
 <p align="center">
-  <a href="https://github.com/cdmx-in/rigscope/releases/latest"><b>⬇️ Download</b></a> ·
+  <a href="https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-windows-x86_64.zip"><b>⬇️ Download for Windows</b></a> ·
+  <a href="https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-linux-x86_64.tar.gz"><b>⬇️ Download for Linux</b></a>
+</p>
+<p align="center">
   <a href="#-screenshots">📸 Screenshots</a> ·
   <a href="#-command-line">💻 Command line</a> ·
   <a href="#-audit-many-computers">🏢 Fleet audit</a> ·
@@ -25,7 +28,7 @@
 One window (`rigscope`) and one command line tool (`rigscope-cli`). No installer, no account, no telemetry. The screenshots show invented sample data (`rigscope --demo`).
 
 > [!IMPORTANT]
-> **Early release.** Rigscope has run on Linux and on GitHub's Windows virtual machine, not yet on a physical Windows PC, and its GPU tests only on a software renderer. Reports from real hardware are welcome in the [issues](https://github.com/cdmx-in/rigscope/issues). Snapshots contain serial numbers and user names, so check a file before attaching it.
+> **Early release.** Version 0.1.1 was tried on one physical Windows laptop. Later versions have run only on Linux and on GitHub's Windows virtual machine. Reports from real hardware are welcome in the [issues](https://github.com/cdmx-in/rigscope/issues). Snapshots contain serial numbers and user names, so check a file before attaching it.
 
 ## ✨ What it does
 
@@ -62,14 +65,14 @@ Four original scenes, each with artifact checking. These frames were drawn by th
 
 ## ⬇️ Download
 
-Take the archive for your system from the [latest release](https://github.com/cdmx-in/rigscope/releases/latest), unpack it anywhere and run it.
+Download the file for your system, unpack it anywhere and run it. The links always give the newest version; [all releases](https://github.com/cdmx-in/rigscope/releases) have the notes.
 
-| System | File |
+| System | Download |
 |---|---|
-| 🪟 Windows 10 or later, x86-64 | `rigscope-<version>-windows-x86_64.zip` |
-| 🐧 Linux desktop, x86-64, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, RHEL 10 or later) | `rigscope-<version>-linux-x86_64.tar.gz` |
+| 🪟 Windows 10 or later, x86-64 | [**rigscope-windows-x86_64.zip**](https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-windows-x86_64.zip) |
+| 🐧 Linux desktop, x86-64, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, RHEL 10 or later) | [**rigscope-linux-x86_64.tar.gz**](https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-linux-x86_64.tar.gz) |
 
-`SHA256SUMS` lists the checksums. The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Check the checksum, then choose **More info** and **Run anyway**.
+[`SHA256SUMS`](https://github.com/cdmx-in/rigscope/releases/latest/download/SHA256SUMS) lists the checksums. The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Check the checksum, then choose **More info** and **Run anyway**.
 
 ## 🚀 First steps
 
