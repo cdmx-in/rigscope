@@ -722,17 +722,17 @@ pub fn alerts() -> Vec<Alert> {
         alert(
             240,
             "Volume almost full",
-            "Volume almost full: D: Sample data is at 92 %, above 90 %",
+            "D: Sample data: 92.0 %, above 90 %",
         ),
         alert(
             9_000,
             "Drive health",
-            "Drive health: Sample hard drive 8 TB is Caution",
+            "Sample hard drive 8 TB: Health is Caution",
         ),
         alert(
             DAY * 2,
             "Programs changed",
-            "Programs changed: Sample Remote Tool was added",
+            "Installed programs: 1 added, 0 removed, 0 changed (Sample Remote Tool)",
         ),
     ]
 }

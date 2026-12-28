@@ -686,6 +686,7 @@ impl App {
         });
         if let Some(p) = page {
             self.page = p;
+            self.viewing = None;
         }
         self.focus_filter |= filter;
         if refresh {
@@ -789,7 +790,13 @@ impl App {
     fn nav_item(&mut self, ui: &mut Ui, page: Page, narrow: bool, height: f32) {
         let p = pal(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-        let selected = self.page == page;
+        // Another computer's inventory was opened from Audit and belongs to it.
+        let selected = match self.page {
+            Page::Hardware | Page::Software | Page::System if self.viewing.is_some() => {
+                page == Page::Audit
+            }
+            current => page == current,
+        };
         let unread = if page == Page::Alerts {
             self.alerts.unread
         } else {
@@ -862,9 +869,7 @@ impl App {
         widgets::focus_ring(ui, &r, rect.shrink(1.0), 6);
         if r.clicked() {
             self.page = page;
-            if page != Page::Hardware && page != Page::Software && page != Page::System {
-                self.viewing = None;
-            }
+            self.viewing = None;
         }
         if narrow {
             r.on_hover_text(page.title());

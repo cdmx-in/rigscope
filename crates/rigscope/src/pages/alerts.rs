@@ -543,7 +543,6 @@ fn log(app: &mut App, ui: &mut Ui) {
         .map(|a| {
             vec![
                 rig_report::local_time(a.unix),
-                a.host.clone(),
                 a.rule.clone(),
                 a.message.clone(),
             ]
@@ -552,9 +551,8 @@ fn log(app: &mut App, ui: &mut Ui) {
     let section = Section {
         id: "alert-log".into(),
         title: "Fired alerts".into(),
-        columns: ["Time", "Computer", "Rule", "Message"]
-            .map(str::to_owned)
-            .to_vec(),
+        // Only this computer is watched here, so no column for it.
+        columns: ["Time", "Rule", "Message"].map(str::to_owned).to_vec(),
         rows,
         volatile: true,
     };
