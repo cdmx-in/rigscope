@@ -7,7 +7,6 @@ version = "0.1.1"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/cdmx-in/rigscope"
-homepage = "https://github.com/cdmx-in/rigscope"
 
 [workspace.dependencies]
 # Published as rigscope-*: rig-core on crates.io is another project. Code keeps the short names.
