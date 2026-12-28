@@ -186,7 +186,9 @@ impl Draft {
 fn describe(when: &When, readings: &[Reading], sections: &[Section], fahrenheit: bool) -> String {
     let title = |id: &str| {
         let found = sections.iter().find(|s| s.id == id);
-        found.map_or_else(|| id.to_owned(), |s| s.title.clone())
+        // Not read (yet): "system/shares" reads better as "shares".
+        let fallback = || id.rsplit('/').next().unwrap_or(id).replace('-', " ");
+        found.map_or_else(fallback, |s| s.title.clone())
     };
     match when {
         When::Reading {
