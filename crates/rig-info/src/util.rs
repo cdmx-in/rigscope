@@ -221,6 +221,17 @@ pub fn program_only(command: &str) -> String {
     }
 }
 
+/// A D3DKMT clock in MHz. Documented as hertz, but an AMD integrated GPU (driver 31.0.12002.1002) gave values
+/// that only make sense in units of 10 kHz, the unit of AMD's own ADL. That is inferred, not confirmed. The
+/// two cannot be confused: no running clock is below 1 MHz, and none reaches 1,000,000 x 10 kHz = 10 GHz.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn d3dkmt_mhz(raw: u64) -> f64 {
+    match raw < 1_000_000 {
+        true => raw as f64 / 100.0,
+        false => raw as f64 / 1e6,
+    }
+}
+
 pub fn pcie_gen(generation: u32, width: u32) -> String {
     match (1..=6).contains(&generation) && (1..=32).contains(&width) {
         true => format!("PCIe {generation}.0 x{width}"),
@@ -297,6 +308,14 @@ mod tests {
         assert_eq!(cim_date("20261226143000.000000+060"), "2026-12-26 14:30");
         assert_eq!(cim_date("20261226"), "2026-12-26");
         assert_eq!(cim_date("12/21/2026"), "12/21/2026");
+    }
+
+    #[test]
+    fn graphics_clocks() {
+        assert_eq!(d3dkmt_mhz(1_500_000_000), 1500.0);
+        assert_eq!(d3dkmt_mhz(40_000), 400.0);
+        assert_eq!(d3dkmt_mhz(160_000), 1600.0);
+        assert_eq!(d3dkmt_mhz(0), 0.0);
     }
 
     #[test]

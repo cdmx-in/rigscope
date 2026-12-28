@@ -17,7 +17,8 @@ raw-cpuid = "11.6"
 wmi = { version = "0.18.4", default-features = false }
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_IscsiDisc", "Win32_Storage_Nvme",
-  "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Performance", "Win32_System_Registry", "Win32_System_Threading",
+  "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry",
+  "Win32_System_Threading",
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_WiFi",
   "Win32_UI_Shell", "Wdk_Graphics_Direct3D",
 ] }
