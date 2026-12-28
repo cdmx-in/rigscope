@@ -109,6 +109,7 @@ fn main() -> ExitCode {
         log_panics(d.clone());
     }
 
+    let size_asked = args.size.unwrap_or([1200.0, 720.0]);
     let mut run = None;
     let mut expected = Vec::new();
     if let Some((what, path)) = &args.screenshot {
@@ -135,7 +136,7 @@ fn main() -> ExitCode {
             eprintln!("{}: {e}", dir.display());
             return ExitCode::from(2);
         }
-        let r = shots::Run::new(dir, queue.clone());
+        let r = shots::Run::new(dir, size_asked, queue.clone());
         expected = queue.iter().map(|s| r.file(s)).collect();
         for f in &expected {
             let _ = std::fs::remove_file(f);
@@ -147,7 +148,7 @@ fn main() -> ExitCode {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Rigscope")
         .with_app_id("rigscope")
-        .with_inner_size(args.size.unwrap_or([1200.0, 720.0]))
+        .with_inner_size(size_asked)
         // Near the top: where Windows puts it, a window that fits can still reach under the
         // taskbar. A saved position replaces this one.
         .with_position([40.0, 20.0])
@@ -208,7 +209,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let (Some(to), Some(from)) = (&single, expected.first()) {
-        if from != to {
+        if from != to && from.exists() {
             if let Err(e) = std::fs::rename(from, to) {
                 eprintln!("{}: {e}", to.display());
             }

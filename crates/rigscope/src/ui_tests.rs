@@ -177,6 +177,121 @@ fn table_header_sorts_and_the_filter_narrows() {
 }
 
 #[test]
+fn the_audit_filter_stays_at_the_smallest_size() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Audit;
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    let field = h.get_by_role_and_label(Role::TextInput, "Filter");
+    assert!(field.is_focused(), "Ctrl+F");
+    field.type_text("SAMPLE-04");
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(Role::Label, "SAMPLE-01")
+        .is_none());
+    dump(&mut h, "audit-filtered");
+    h.get_by_label("Clear filter").click();
+    h.run_steps(3);
+    assert!(h.state().audit.filter.is_empty());
+    h.get_by_role_and_label(Role::Label, "SAMPLE-01");
+    assert!(h.query_by_label("Clear filter").is_none());
+}
+
+#[test]
+fn another_computers_inventory_belongs_to_audit_and_leads_back() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Audit;
+    h.state_mut().audit.filter = "SAMPLE-0".into();
+    h.run_steps(3);
+    let open = |h: &mut Harness<'_, App>| {
+        h.get_by_role_and_label(Role::Label, "SAMPLE-04").click();
+        h.run_steps(3);
+        assert_eq!(h.state().page, Page::Hardware);
+        assert!(h.state().viewing.is_some());
+    };
+    // The same name is in the sidebar and above the page; the sidebar is 208 wide.
+    fn button<'a>(h: &'a Harness<'_, App>, name: &'a str, sidebar: bool) -> egui_kittest::Node<'a> {
+        h.get_all_by_role_and_label(Role::Button, name)
+            .find(|n| (n.rect().right() <= 208.0) == sidebar)
+            .expect(name)
+    }
+    let marked = |h: &Harness<'_, App>, name| {
+        let node = button(h, name, true);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    open(&mut h);
+    let row = h.state().audit.table.selected;
+    assert!(marked(&h, "Audit") && !marked(&h, "Hardware"));
+    h.get_by_role_and_label(Role::RadioButton, "Software")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().page == Page::Software && h.state().viewing.is_some());
+    assert!(marked(&h, "Audit"));
+    button(&h, "Audit", false).click();
+    h.run_steps(3);
+    let now = h.state();
+    assert!(now.page == Page::Audit && now.viewing.is_none());
+    assert_eq!(
+        (now.audit.filter.as_str(), now.audit.table.selected),
+        ("SAMPLE-0", row)
+    );
+    // The sidebar and its shortcuts always mean this PC.
+    open(&mut h);
+    button(&h, "Hardware", true).click();
+    h.run_steps(3);
+    assert!(h.state().viewing.is_none() && marked(&h, "Hardware"));
+    h.state_mut().page = Page::Audit;
+    h.run_steps(3);
+    open(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Num3);
+    h.run_steps(3);
+    assert!(h.state().page == Page::Software && h.state().viewing.is_none());
+}
+
+#[test]
+fn a_second_read_shows_that_it_runs_and_that_it_failed() {
+    let mut h = app(true);
+    let read = rig_report::local_time(h.state().taken);
+    let failed = format!("Could not refresh. Showing data from {read}.");
+    assert!(h.query_by_label(&failed).is_none());
+    shot(&mut h, "hardware-refreshing");
+    h.get_by_label("Reading…");
+    shot(&mut h, "overview-refresh-failed");
+    h.get_by_label(&failed);
+    h.get_by_label("This computer");
+    h.state_mut().page = Page::Hardware;
+    h.run_steps(3);
+    h.get_by_label(&failed);
+    // Another computer's page is not about this read.
+    shot(&mut h, "audit-machine");
+    h.state_mut().inventory_crashed = true;
+    h.run_steps(3);
+    assert!(h.query_by_label(&failed).is_none());
+}
+
+#[test]
+fn a_cell_that_starts_mid_name_still_names_it_whole() {
+    let mut h = app(true);
+    shot(&mut h, "software-filter");
+    let end = "Professional Edition with Extended Language Support (x64)";
+    assert!(h.query_all_by_label_contains(end).next().is_some());
+    // Names with ligatures, or that change length in lower case, are drawn too.
+    let sections = std::sync::Arc::make_mut(&mut h.state_mut().sections);
+    let programs = sections.iter_mut().find(|s| s.id == "software/programs");
+    for (i, row) in programs
+        .expect("sample programs")
+        .rows
+        .iter_mut()
+        .enumerate()
+    {
+        row[0] = ["Office file suite ", "İİİİ suite "][i % 2].repeat(4);
+    }
+    h.run_steps(4);
+    dump(&mut h, "software-filter-mixed");
+}
+
+#[test]
 fn keyboard_switches_pages() {
     let mut h = app(true);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Num6);

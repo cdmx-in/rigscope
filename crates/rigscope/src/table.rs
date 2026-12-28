@@ -1,13 +1,17 @@
 //! The one data table: filtered, sortable, resizable, virtual rows, copy and CSV.
 use crate::theme::{self, pal, TABLE};
 use crate::widgets;
-use eframe::egui::{self, vec2, Align, Layout, RichText, Role, Sense, Ui, WidgetInfo};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, vec2, Align, Color32, Layout, RichText, Role, Sense, Ui, WidgetInfo};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use rig_core::Section;
 use std::cmp::Ordering;
+use std::ops::Range;
 
 pub const NEEDS_ADMIN: &str = "Needs administrator";
+/// A column with this name marks what it lists as a warning.
+pub const PROBLEMS: &str = "Problems";
 const ROW: f32 = 30.0;
 
 #[derive(Default)]
@@ -118,27 +122,94 @@ pub fn csv(section: &Section, rows: &[usize]) -> String {
         .collect()
 }
 
-/// Column widths that fit `room`, and whether they needed a horizontal scroll bar.
-fn fit(natural: &[f32], room: f32) -> (Vec<f32>, bool) {
-    let capped = |cap: f32| natural.iter().map(|w| w.min(cap)).collect::<Vec<_>>();
-    let total = |cap: f32| capped(cap).iter().sum::<f32>();
-    if total(420.0) <= room {
-        return (capped(420.0), false);
-    }
-    // Many columns scroll sooner than they cut their dates and names short.
-    let (mut lo, mut hi) = (if natural.len() > 4 { 150.0 } else { 96.0 }, 420.0_f32);
-    if total(lo) > room {
-        return (capped(220.0), true);
-    }
+/// The largest cap between `low` and `high` that still fits; `low` must.
+fn largest(mut low: f32, mut high: f32, fits: impl Fn(f32) -> bool) -> f32 {
     for _ in 0..20 {
-        let mid = (lo + hi) / 2.0;
-        if total(mid) <= room {
-            lo = mid;
+        let mid = (low + high) / 2.0;
+        if fits(mid) {
+            low = mid;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    (capped(lo), false)
+    low
+}
+
+/// Column widths that fit `room`, and whether they needed a horizontal scroll bar. The first
+/// column, which names the row, and the longest one (a name, a message) are cut last.
+fn fit(natural: &[f32], room: f32) -> (Vec<f32>, bool) {
+    let longest = (0..natural.len()).max_by(|&a, &b| natural[a].total_cmp(&natural[b]));
+    // `kept` caps those two, `rest` every other column.
+    let with = |kept: f32, rest: f32| -> Vec<f32> {
+        let cap = |c: usize| {
+            if c == 0 || Some(c) == longest {
+                kept
+            } else {
+                rest
+            }
+        };
+        natural
+            .iter()
+            .enumerate()
+            .map(|(c, w)| w.min(cap(c)))
+            .collect()
+    };
+    let fits = |kept: f32, rest: f32| with(kept, rest).iter().sum::<f32>() <= room;
+    if fits(f32::MAX, 420.0) {
+        return (with(f32::MAX, 420.0), false);
+    }
+    // Many columns scroll sooner than they cut their dates and names short.
+    let (lo, least) = if natural.len() > 4 {
+        (150.0, 150.0)
+    } else {
+        (80.0, 96.0)
+    };
+    if !fits(least, lo) {
+        return (with((room * 0.7).clamp(220.0, 420.0), 220.0), true);
+    }
+    // The others give way first. Then the two share, so a short one (a time) stays whole.
+    if fits(f32::MAX, lo) {
+        let rest = largest(lo, 420.0, |cap| fits(f32::MAX, cap));
+        return (with(f32::MAX, rest), false);
+    }
+    let widest = natural.iter().copied().fold(least, f32::max);
+    let kept = largest(least, widest, |cap| fits(cap, lo));
+    (with(kept, lo), false)
+}
+
+/// The characters of `text` that the filter matched.
+fn hit(text: &str, filter: &str) -> Option<Range<usize>> {
+    if filter.is_empty() {
+        return None;
+    }
+    let filter = filter.to_lowercase();
+    // Lower case can be longer, so remember which character each byte came from.
+    let (mut lower, mut from) = (String::new(), Vec::new());
+    for (i, c) in text.chars().enumerate() {
+        lower.extend(c.to_lowercase());
+        from.resize(lower.len(), i);
+    }
+    let at = lower.find(&filter)?;
+    Some(from[at]..from[at + filter.len() - 1] + 1)
+}
+
+/// The first character to draw of a cut cell, so that the match can be read. `x[i]` is where
+/// character `i` starts and the last entry is the full width; `dots` is the width of "…".
+fn window(x: &[f32], hit: Range<usize>, room: f32, dots: f32) -> usize {
+    let width = x[x.len() - 1];
+    if width <= room || x[hit.end] <= room - dots {
+        return 0;
+    }
+    // A little of what comes before, all of the match, and no further than the end needs.
+    let left = (x[hit.start] - room * 0.25)
+        .max(x[hit.end] - (room - 2.0 * dots))
+        .min(x[hit.start])
+        .min(width - (room - dots));
+    // Right-to-left text does not run in character order: never start past the match.
+    x.iter()
+        .position(|&at| at >= left)
+        .unwrap_or(0)
+        .min(hit.start)
 }
 
 fn header_cell(ui: &mut Ui, name: &str, c: usize, sort: &mut Option<(usize, bool)>) {
@@ -186,24 +257,70 @@ fn header_cell(ui: &mut Ui, name: &str, c: usize, sort: &mut Option<(usize, bool
     }
 }
 
-pub fn value(ui: &mut Ui, text: &str) -> egui::Response {
+/// One table cell: an icon where the state needs one, and the filter's match marked.
+fn value(ui: &mut Ui, text: &str, filter: &str, warn: bool) -> egui::Response {
     let p = pal(ui);
-    if text == NEEDS_ADMIN {
-        ui.add(
-            egui::Label::new(
-                RichText::new(format!("{} {text}", icon::LOCK))
-                    .size(TABLE)
-                    .color(p.muted),
-            )
-            .truncate(),
-        )
+    let (glyph, color) = if text == NEEDS_ADMIN {
+        (icon::LOCK, p.muted)
+    } else if warn && !text.is_empty() {
+        (icon::WARNING, p.warn)
     } else {
-        ui.add(
-            egui::Label::new(RichText::new(text).size(TABLE))
-                .truncate()
-                .sense(Sense::click()),
-        )
+        ("", Color32::PLACEHOLDER)
+    };
+    let font = theme::body(TABLE);
+    let mut job = LayoutJob::default();
+    let mut add = |part: &str, background: Color32| {
+        let format = TextFormat {
+            font_id: font.clone(),
+            color,
+            background,
+            valign: Align::Center,
+            ..Default::default()
+        };
+        job.append(part, 0.0, format);
+    };
+    if !glyph.is_empty() {
+        add(&format!("{glyph} "), Color32::TRANSPARENT);
     }
+    let mut start = 0;
+    if let Some(found) = hit(text, filter) {
+        let layout = |s: &str| {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), font.clone(), color)
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let whole = layout(text);
+        let mut x: Vec<f32> = whole
+            .rows
+            .first()
+            .map_or_else(Vec::new, |row| row.glyphs.iter().map(|g| g.pos.x).collect());
+        x.push(whole.size().x);
+        if x.len() == chars.len() + 1 {
+            let used = if glyph.is_empty() { 0.0 } else { 18.0 };
+            let room = ui.available_width() - used;
+            start = window(&x, found.clone(), room, layout("…").size().x);
+        }
+        let part = |r: Range<usize>| chars[r].iter().collect::<String>();
+        if start > 0 {
+            add("…", Color32::TRANSPARENT);
+        }
+        add(&part(start..found.start), Color32::TRANSPARENT);
+        add(&part(found.clone()), p.accent.gamma_multiply(0.35));
+        add(&part(found.end..chars.len()), Color32::TRANSPARENT);
+    } else {
+        add(text, Color32::TRANSPARENT);
+    }
+    // egui's own hover text shows what was drawn, which lacks the start of a windowed cell.
+    let label = egui::Label::new(job)
+        .truncate()
+        .sense(Sense::click())
+        .show_tooltip_when_elided(start == 0);
+    let response = ui.add(label);
+    if start == 0 {
+        return response;
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    response.on_hover_text(text)
 }
 
 /// Draws the table into the remaining space. Returns the index of a clicked row.
@@ -234,18 +351,31 @@ pub fn show(
                     .x
                     .ceil()
             };
+            let problems = section.columns.iter().position(|c| c == PROBLEMS);
             let natural: Vec<f32> = (0..n)
                 .map(|c| {
                     let head = section
                         .columns
                         .get(c)
                         .map_or(0.0, |t| measure(ui, t, true) + 18.0);
-                    let lock = |t: &str| if t == NEEDS_ADMIN { 18.0 } else { 0.0 };
+                    let glyph = |t: &str| {
+                        let warns = problems == Some(c) && !t.is_empty();
+                        if warns || t == NEEDS_ADMIN {
+                            18.0
+                        } else {
+                            0.0
+                        }
+                    };
+                    // The longest name counts wherever it is in the list.
+                    let longest = (c == 0)
+                        .then(|| section.rows.iter().max_by_key(|r| cell(r, 0).len()))
+                        .flatten();
                     section
                         .rows
                         .iter()
                         .take(100)
-                        .map(|r| measure(ui, cell(r, c), false) + lock(cell(r, c)) + 2.0)
+                        .chain(longest)
+                        .map(|r| measure(ui, cell(r, c), false) + glyph(cell(r, c)) + 2.0)
                         .fold(head.max(40.0), f32::max)
                 })
                 .collect();
@@ -284,7 +414,8 @@ pub fn show(
                         let mut pressed = false;
                         for c in 0..n {
                             let (_, cell_response) = row.col(|ui| {
-                                let label = value(ui, cell(data, c));
+                                let warn = problems == Some(c);
+                                let label = value(ui, cell(data, c), filter, warn);
                                 pressed |= label.clicked();
                                 if label.secondary_clicked() {
                                     state.menu_column = c;
@@ -394,6 +525,50 @@ mod tests {
         let (widths, scrolls) = fit(&natural, 542.0);
         assert!(scrolls && widths[1] == 145.0);
         assert!(!fit(&natural, 900.0).1);
+    }
+
+    #[test]
+    fn the_name_column_is_cut_last() {
+        let natural = [520.0, 60.0, 140.0, 80.0];
+        let (widths, scrolls) = fit(&natural, 400.0);
+        assert!(!scrolls && widths[1..] == [60.0, 80.0, 80.0]);
+        assert!((widths[0] - 180.0).abs() < 0.1, "{widths:?}");
+        // With room for the whole name it is not capped like the rest.
+        assert_eq!(fit(&natural, 900.0).0[0], 520.0);
+        // No room for a readable name: scroll instead.
+        assert!(fit(&natural, 300.0).1);
+    }
+
+    #[test]
+    fn a_long_column_gets_the_width_wherever_it_is() {
+        // Fired alerts at the smallest window: time, computer, rule, message.
+        let (widths, scrolls) = fit(&[132.0, 73.0, 104.0, 320.0], 566.0);
+        assert!(!scrolls);
+        // The time stays whole, the rule gives way, the message takes the rest.
+        assert_eq!(widths[..3], [132.0, 73.0, 80.0]);
+        assert!((widths[3] - 281.0).abs() < 0.1, "{widths:?}");
+        // A long middle column is not held to the common cap while there is room.
+        let startup = [100.0, 600.0, 80.0, 110.0];
+        assert_eq!(fit(&startup, 900.0).0, startup);
+    }
+
+    #[test]
+    fn a_cut_cell_shows_the_match() {
+        assert_eq!(hit("Sample Suite", "SUITE"), Some(7..12));
+        assert_eq!(hit("İstanbul suite", "suite"), Some(9..14));
+        assert_eq!(hit("Sample", "suite"), None);
+        // 40 characters, 10 wide each.
+        let x: Vec<f32> = (0..=40u8).map(|i| f32::from(i) * 10.0).collect();
+        // Readable as it is.
+        assert_eq!(window(&x, 2..5, 200.0, 10.0), 0);
+        assert_eq!(window(&x, 30..35, 500.0, 10.0), 0);
+        // In the middle: a little of what comes before is kept.
+        assert_eq!(window(&x, 22..25, 200.0, 10.0), 17);
+        // At the end: the end of the text is shown.
+        assert_eq!(window(&x, 37..40, 200.0, 10.0), 21);
+        // Positions that run backwards must not put the start after the match.
+        let backwards: Vec<f32> = x.iter().rev().copied().chain([400.0]).collect();
+        assert!(window(&backwards, 22..25, 200.0, 10.0) <= 22);
     }
 
     #[test]

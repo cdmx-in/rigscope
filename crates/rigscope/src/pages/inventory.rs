@@ -1,9 +1,12 @@
 //! Hardware, Software and System: a section list by id prefix, a table on the right.
 use crate::app::{App, Page};
-use crate::theme::{self, pal, CAPTION};
+use crate::pages::overview;
+use crate::table;
+use crate::theme::{self, pal, BODY, CAPTION};
 use crate::widgets::{self, Kind};
-use crate::{table, widgets::Tone};
-use eframe::egui::{self, pos2, vec2, Frame, Id, Margin, Panel, Role, Sense, Ui, WidgetInfo};
+use eframe::egui::{
+    self, pos2, vec2, Frame, Id, Margin, Panel, RichText, Role, Sense, Ui, WidgetInfo,
+};
 use egui_phosphor::regular as icon;
 use rig_core::Section;
 use std::collections::HashMap;
@@ -56,9 +59,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     };
     let narrow = ui.available_width() < 760.0;
     app.header(ui, &context, |app, ui| {
-        if viewing.is_none()
-            && widgets::icon_button(ui, icon::ARROW_CLOCKWISE, "Read again (F5)").clicked()
-        {
+        let reading = app.inventory_job.is_some();
+        if viewing.is_none() && widgets::refresh_button(ui, "Read again (F5)", reading).clicked() {
             app.refresh();
         }
         let exportable = shown.filter(|s| !s.rows.is_empty());
@@ -94,12 +96,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     if let Some(v) = &viewing {
-        ui.horizontal(|ui| {
-            widgets::badge(ui, Tone::Info, &format!("Viewing {}", v.host));
-            if widgets::button(ui, Kind::Ghost, icon::ARROW_LEFT, "Back to this PC").clicked() {
-                app.viewing = None;
-            }
-        });
+        breadcrumb(app, ui, &v.host);
+    } else {
+        overview::refresh_failed(app, ui);
     }
     if list.is_empty() {
         if app.inventory_job.is_some() {
@@ -179,6 +178,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 table::show(ui, &section.id, section, &filter, &mut app.inventory.table);
             }
         });
+}
+
+/// Above another computer's inventory: the way back to the list, and which part is shown.
+/// Audit keeps its tab, filter, sort and row.
+fn breadcrumb(app: &mut App, ui: &mut Ui, host: &str) {
+    ui.horizontal(|ui| {
+        if widgets::button(ui, Kind::Ghost, icon::ARROW_LEFT, "Audit").clicked() {
+            app.page = Page::Audit;
+            app.viewing = None;
+        }
+        widgets::muted(ui, icon::CARET_RIGHT);
+        ui.label(RichText::new(host).font(theme::semi(BODY)));
+        ui.add_space(8.0);
+        let parts = [Page::Hardware, Page::Software, Page::System].map(|p| (p, p.title()));
+        if widgets::segmented(ui, "Part of this computer", &mut app.page, &parts) {
+            app.inventory.table = Default::default();
+        }
+    });
+    ui.add_space(4.0);
 }
 
 fn export(app: &mut App, section: Option<&Section>) {

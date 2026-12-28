@@ -31,12 +31,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ) {
             app.export_report(Format::ALL[i]);
         }
-        if widgets::icon_button(ui, icon::ARROW_CLOCKWISE, "Read again (F5)").clicked() {
+        let reading = app.inventory_job.is_some();
+        if widgets::refresh_button(ui, "Read again (F5)", reading).clicked() {
             app.refresh();
         }
     });
     widgets::page_scroll(ui, "overview", |ui| {
         ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
+        refresh_failed(app, ui);
         tiles(app, ui);
         if ui.available_width() >= 720.0 {
             ui.columns(2, |cols| {
@@ -53,6 +55,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         places(app, ui);
     });
+}
+
+/// A later read that failed leaves the older data on screen: say so.
+pub fn refresh_failed(app: &App, ui: &mut Ui) {
+    if app.inventory_crashed && !app.sections.is_empty() {
+        let at = rig_report::local_time(app.taken);
+        let text = format!("Could not refresh. Showing data from {at}.");
+        widgets::banner(ui, Tone::Warn, &text);
+    }
 }
 
 fn tiles(app: &mut App, ui: &mut Ui) {

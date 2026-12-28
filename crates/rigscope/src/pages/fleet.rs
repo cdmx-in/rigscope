@@ -11,6 +11,7 @@ use rig_core::Section;
 use rig_report::{Change, Fleet, Format, Machine};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub enum Msg {
     Progress(usize, usize),
@@ -33,6 +34,8 @@ pub struct State {
     pub progress: (usize, usize),
     pub error: Option<String>,
     pub fleet: Option<Arc<Fleet>>,
+    /// Computers in `fleet` with something in the Problems column.
+    with_problems: usize,
     pub tab: Tab,
     pub table: table::State,
     pub filter: String,
@@ -57,6 +60,8 @@ impl State {
     }
 
     pub fn set(&mut self, fleet: Fleet) {
+        let bad = fleet.machines.iter().filter(|m| !problems(m).is_empty());
+        self.with_problems = bad.count();
         self.fleet = Some(Arc::new(fleet));
         self.built = None;
     }
@@ -127,43 +132,59 @@ fn problems(m: &Machine) -> String {
     .join(", ")
 }
 
-fn live(m: &Machine, now: u64) -> &'static str {
-    match m.is_live(now) {
-        Some(true) => "Live",
-        Some(false) => "Stale",
-        None => "Not reporting",
+/// "18 computers, 2 with problems"
+fn counted(computers: usize, with_problems: usize) -> String {
+    let s = if computers == 1 { "" } else { "s" };
+    let bad = match with_problems {
+        0 => String::new(),
+        n => format!(", {n} with problems"),
+    };
+    format!("{computers} computer{s}{bad}")
+}
+
+/// How current the live readings are. A dash without a live file, which is optional.
+fn live(m: &Machine, now: u64) -> String {
+    let Some(at) = m.live.as_ref().map(|l| l.taken_unix) else {
+        return "–".into();
+    };
+    if m.is_live(now) == Some(true) {
+        return "Live".into();
     }
+    match now.checked_sub(at) {
+        None => "Clock ahead".into(),
+        Some(s @ 0..86_400) => format!("Live {} ago", app::span(Duration::from_secs(s))),
+        Some(s @ 86_400..172_800) => format!("Live {} day ago", s / 86_400),
+        Some(s) => format!("Live {} days ago", s / 86_400),
+    }
+}
+
+/// One row per computer, those with problems first.
+fn machines(fleet: &Fleet, now: u64) -> Section {
+    let mut list: Vec<(&Machine, String)> =
+        fleet.machines.iter().map(|m| (m, problems(m))).collect();
+    // Stable: the folder's order stays within each half.
+    list.sort_by_key(|(_, found)| found.is_empty());
+    let any_live = fleet.machines.iter().any(|m| m.live.is_some());
+    let mut columns = vec!["Computer", table::PROBLEMS];
+    columns.extend(any_live.then_some("Live"));
+    columns.extend(["Last seen", "Operating system", "Processor", "Memory"]);
+    let rows = list.into_iter().map(|(m, found)| {
+        let mut row = vec![m.host.clone(), found];
+        row.extend(any_live.then(|| live(m, now)));
+        row.extend([
+            rig_report::local_time(m.latest.taken_unix),
+            summary(m, "Operating system").into(),
+            summary(m, "Processor").into(),
+            summary(m, "Memory").into(),
+        ]);
+        row
+    });
+    section("machines", &columns, rows.collect())
 }
 
 fn build(fleet: &Fleet, tab: Tab, now: u64) -> Section {
     match tab {
-        Tab::Machines | Tab::Distribution => section(
-            "machines",
-            &[
-                "Computer",
-                "Last seen",
-                "Operating system",
-                "Processor",
-                "Memory",
-                "Live",
-                "Problems",
-            ],
-            fleet
-                .machines
-                .iter()
-                .map(|m| {
-                    vec![
-                        m.host.clone(),
-                        rig_report::local_time(m.latest.taken_unix),
-                        summary(m, "Operating system").into(),
-                        summary(m, "Processor").into(),
-                        summary(m, "Memory").into(),
-                        live(m, now).into(),
-                        problems(m),
-                    ]
-                })
-                .collect(),
-        ),
+        Tab::Machines | Tab::Distribution => machines(fleet, now),
         Tab::Software => {
             let column = fleet
                 .machines
@@ -279,11 +300,31 @@ fn distribution(ui: &mut Ui, fleet: &Fleet) {
     });
 }
 
+fn filter_field(app: &mut App, ui: &mut Ui, width: f32) {
+    let id = Id::unique("audit-filter");
+    widgets::text_field(
+        ui,
+        id,
+        "Filter",
+        &mut app.audit.filter,
+        "Filter",
+        icon::MAGNIFYING_GLASS,
+        width,
+    );
+    if std::mem::take(&mut app.focus_filter) {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let dir = app.settings.results_dir.clone();
     let fleet = app.audit.fleet.clone();
     let context = match (&dir, &fleet) {
-        (Some(d), Some(f)) => format!("{} computers · {}", f.machines.len(), d.display()),
+        (Some(d), Some(f)) => format!(
+            "{} · {}",
+            counted(f.machines.len(), app.audit.with_problems),
+            d.display()
+        ),
         (Some(d), None) => d.display().to_string(),
         (None, _) => "Every computer that reports into one folder".to_owned(),
     };
@@ -303,9 +344,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if widgets::button(ui, Kind::Secondary, icon::FOLDER_OPEN, "Change folder").clicked() {
                 app.choose_results_dir();
             }
-            if widgets::icon_button(ui, icon::ARROW_CLOCKWISE, "Read the folder again (F5)")
-                .clicked()
-            {
+            let busy = app.audit.busy();
+            if widgets::refresh_button(ui, "Read the folder again (F5)", busy).clicked() {
                 app.load_fleet();
             }
         }
@@ -348,7 +388,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
     let unreadable = format!("Unreadable files ({})", fleet.errors.len());
-    ui.horizontal(|ui| {
+    let beside = ui.horizontal(|ui| {
         let tabs = [
             (Tab::Machines, "Computers"),
             (Tab::Distribution, "Distribution"),
@@ -359,25 +399,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if widgets::segmented(ui, "Audit view", &mut app.audit.tab, &tabs) {
             app.audit.table = Default::default();
         }
-        if app.audit.tab != Tab::Distribution && ui.available_width() > 180.0 {
+        let beside = ui.available_width() > 180.0;
+        if beside && app.audit.tab != Tab::Distribution {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let id = Id::unique("audit-filter");
                 let width = ui.available_width().min(220.0);
-                widgets::text_field(
-                    ui,
-                    id,
-                    "Filter",
-                    &mut app.audit.filter,
-                    "Filter",
-                    icon::MAGNIFYING_GLASS,
-                    width,
-                );
-                if std::mem::take(&mut app.focus_filter) {
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
+                filter_field(app, ui, width);
             });
         }
+        beside
     });
+    // Never hidden: what it holds still narrows the list. Without room it gets its own line.
+    if !beside.inner && app.audit.tab != Tab::Distribution {
+        filter_field(app, ui, 220.0);
+    }
     ui.add_space(4.0);
     let tab = app.audit.tab;
     if tab == Tab::Distribution {
@@ -408,5 +442,31 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.viewing = Some(Arc::new(m.latest.clone()));
             app.page = Page::Hardware;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computers_with_problems_come_first() {
+        let now = crate::demo::NOW;
+        let fleet = crate::demo::fleet(8);
+        let table = machines(&fleet, now);
+        assert_eq!(table.columns[..3], ["Computer", "Problems", "Live"]);
+        let hosts: Vec<&str> = table.rows.iter().map(|r| r[0].as_str()).collect();
+        assert_eq!(hosts[..3], ["SAMPLE-01", "SAMPLE-04", "SAMPLE-02"]);
+        let live: Vec<&str> = table.rows[..4].iter().map(|r| r[2].as_str()).collect();
+        assert_eq!(
+            live,
+            ["Live", "Live 2 h 00 min ago", "Live 2 h 00 min ago", "–"]
+        );
+        // A folder that only collects reports has no use for the column.
+        let mut quiet = fleet;
+        quiet.machines.iter_mut().for_each(|m| m.live = None);
+        assert!(!machines(&quiet, now).columns.iter().any(|c| c == "Live"));
+        assert_eq!(counted(1, 0), "1 computer");
+        assert_eq!(counted(18, 2), "18 computers, 2 with problems");
     }
 }

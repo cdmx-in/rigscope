@@ -24,6 +24,8 @@ enum Phase {
 
 pub struct Run {
     dir: PathBuf,
+    /// The window size asked for, in points.
+    size: [f32; 2],
     queue: Vec<&'static Shot>,
     index: usize,
     phase: Phase,
@@ -38,9 +40,10 @@ pub fn select(what: &str, demo: bool) -> Vec<&'static Shot> {
 }
 
 impl Run {
-    pub fn new(dir: PathBuf, queue: Vec<&'static Shot>) -> Self {
+    pub fn new(dir: PathBuf, size: [f32; 2], queue: Vec<&'static Shot>) -> Self {
         Self {
             dir,
+            size,
             queue,
             index: 0,
             phase: Phase::Setup,
@@ -50,6 +53,17 @@ impl Run {
     pub fn file(&self, shot: &Shot) -> PathBuf {
         self.dir.join(format!("{}.png", shot.name))
     }
+}
+
+/// Why an image of `got` pixels does not show a window of `size` points.
+fn wrong_size(got: [usize; 2], size: [f32; 2], pixels_per_point: f32) -> Option<String> {
+    let want = size.map(|n| (n * pixels_per_point).round() as usize);
+    // A fractional scale can round either way.
+    let ok = (0..2).all(|i| got[i].abs_diff(want[i]) <= 1);
+    (!ok).then(|| {
+        let ([w, h], [x, y]) = (got, want);
+        format!("not saved, the window was {w}x{h} pixels and {x}x{y} was asked for")
+    })
 }
 
 pub fn step(app: &mut App, ctx: &Context) {
@@ -76,16 +90,19 @@ pub fn step(app: &mut App, ctx: &Context) {
             if *frames >= 4 {
                 let saved = Arc::new(AtomicBool::new(false));
                 let (flag, path, repaint) = (saved.clone(), run.file(shot), ctx.clone());
+                let (size, scale) = (run.size, ctx.pixels_per_point());
                 ctx.request_screenshot(move |image| {
                     let [w, h] = image.resolution();
-                    let written = image::save_buffer(
+                    // A file that is not written fails the run, see `main`.
+                    if let Some(why) = wrong_size([w, h], size, scale) {
+                        eprintln!("{}: {why}", path.display());
+                    } else if let Err(e) = image::save_buffer(
                         &path,
                         image.as_raw(),
                         w as u32,
                         h as u32,
                         image::ColorType::Rgba8,
-                    );
-                    if let Err(e) = written {
+                    ) {
                         eprintln!("{}: {e}", path.display());
                     }
                     flag.store(true, Ordering::Release);
@@ -119,9 +136,9 @@ pub fn apply(app: &mut App, ctx: &Context, shot: &Shot) {
     }
     // Fading popups and switches must not be caught half way.
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
-    // The monitor patterns go full screen and every later picture would stay that size.
-    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
     (shot.setup)(app, ctx);
+    // The monitor patterns go full screen; every picture is to be the requested size.
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
 }
 
 /// A job that does nothing until cancelled, so a running state can be shown.
@@ -389,6 +406,11 @@ shots! {
         a.page = Page::Compare;
         a.compare = Default::default();
     };
+    "overview-refresh-failed", true, |a, _| a.inventory_crashed = true;
+    "hardware-refreshing", true, |a, ctx| {
+        a.page = Page::Hardware;
+        a.inventory_job = Some(forever(ctx, 3));
+    };
     "audit-distribution", true, |a, _| audit(a, fleet::Tab::Distribution);
     "audit-software", true, |a, _| audit(a, fleet::Tab::Software);
     "audit-changes", true, |a, _| audit(a, fleet::Tab::Changes);
@@ -422,4 +444,20 @@ shots! {
         stressing(a, ctx, Page::Stability, &Outcome::Running);
         a.ask_to_close();
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_of_another_size_is_refused() {
+        assert_eq!(wrong_size([900, 600], [900.0, 600.0], 1.0), None);
+        assert_eq!(wrong_size([1126, 750], [900.0, 600.0], 1.25), None);
+        let why = wrong_size([1920, 1080], [900.0, 600.0], 1.0).unwrap();
+        assert!(
+            why.contains("1920x1080") && why.contains("900x600"),
+            "{why}"
+        );
+    }
 }
