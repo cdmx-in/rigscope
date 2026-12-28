@@ -77,12 +77,16 @@ fn cpu(out: &mut Out) {
         let svm = id
             .get_extended_processor_and_feature_identifiers()
             .is_some_and(|f| f.has_svm());
+        // A running hypervisor (Hyper-V on most Windows 11 machines) hides both flags.
+        let hidden = id.get_feature_info().is_some_and(|f| f.has_hypervisor());
         add(
             "Virtualization",
             if vmx {
                 "VT-x"
             } else if svm {
                 "AMD-V"
+            } else if hidden {
+                "Hidden by the hypervisor"
             } else {
                 ""
             }

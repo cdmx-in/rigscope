@@ -6,15 +6,20 @@ use crate::util::{
 use crate::{edid, pawnio};
 use rig_core::{Reading, ReadingKind};
 use std::collections::HashMap;
-use windows::core::{HSTRING, PWSTR};
+use windows::core::{GUID, HSTRING, PWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::Properties::DEVPROPTYPE;
-use windows::Win32::Foundation::{CloseHandle, DEVPROPKEY, ERROR_SUCCESS, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, DEVPROPKEY, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HLOCAL,
+};
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Performance::*;
+use windows::Win32::System::Power::{
+    PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName, ACCESS_SCHEME,
+};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::IsUserAnAdmin;
@@ -698,16 +703,66 @@ fn cimv2(out: &mut Out) {
         ],
     );
 
-    tables(
-        out,
-        "root\\cimv2\\power",
-        &[t(
-            "system/power",
-            "Power plans",
-            "Win32_PowerPlan",
-            &[("Plan", "ElementName", Text), ("Active", "IsActive", Text)],
-        )],
-    );
+    power_plans(out);
+}
+
+/// The power API, as `powercfg /list` uses: WMI's `Win32_PowerPlan` refuses standard users.
+fn power_plans(out: &mut Out) {
+    let mut pointer = std::ptr::null_mut();
+    // SAFETY: on success `pointer` is a GUID that the caller frees with LocalFree.
+    let active = unsafe {
+        (PowerGetActiveScheme(None, &mut pointer) == ERROR_SUCCESS).then(|| {
+            let guid = *pointer;
+            LocalFree(Some(HLOCAL(pointer.cast())));
+            guid
+        })
+    };
+    let mut rows = Vec::new();
+    for index in 0.. {
+        let mut scheme = GUID::zeroed();
+        let mut size = size_of::<GUID>() as u32;
+        // SAFETY: `size` is the size of `scheme`.
+        let status = unsafe {
+            PowerEnumerate(
+                None,
+                None,
+                None,
+                ACCESS_SCHEME,
+                index,
+                Some(std::ptr::from_mut(&mut scheme).cast()),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            if status != ERROR_NO_MORE_ITEMS {
+                out.note("Power plans", format!("error {}", status.0), "");
+            }
+            break;
+        }
+        let mut name = [0u16; 256];
+        let mut size = size_of_val(&name) as u32;
+        // SAFETY: `size` is the size of `name` in bytes.
+        let status = unsafe {
+            PowerReadFriendlyName(
+                None,
+                Some(&scheme),
+                None,
+                None,
+                Some(name.as_mut_ptr().cast()),
+                &mut size,
+            )
+        };
+        let name = match status {
+            ERROR_SUCCESS => String::from_utf16_lossy(&name)
+                .trim_end_matches('\0')
+                .to_string(),
+            _ => format!("{scheme:?}"),
+        };
+        let is_active = if active == Some(scheme) { "Yes" } else { "No" };
+        rows.push(row![name, is_active]);
+    }
+    rows.sort();
+    out.table("system/power", "Power plans", &["Plan", "Active"], rows);
 }
 
 fn network(out: &mut Out) {

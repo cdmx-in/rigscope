@@ -1,7 +1,7 @@
 //! Live sensors: a background poll, pinned charts, one row per reading.
 use crate::app::{self, App};
 use crate::charts::{self, Chart, Series};
-use crate::jobs::{self, Job};
+use crate::jobs::{self, Job, JobState};
 use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
 use eframe::egui::{
@@ -51,6 +51,8 @@ pub struct Feed {
     /// Time of the last poll, seconds since the start.
     pub now: f64,
     pub latest: Vec<Reading>,
+    /// A first reading has arrived, or never will: until then "no sensor" is not yet true.
+    pub received: bool,
     pub stats: HashMap<String, Stat>,
 }
 
@@ -71,6 +73,7 @@ impl Feed {
 
     pub fn push(&mut self, at: f64, readings: Vec<Reading>) {
         self.now = at;
+        self.received = true;
         for r in &readings {
             let s = self.stats.entry(r.id.clone()).or_default();
             s.history.push_back((at, r.value));
@@ -86,7 +89,9 @@ impl Feed {
     }
 
     pub fn poll(&mut self) -> Option<Vec<Reading>> {
-        let batches = self.job.as_mut()?.drain();
+        let job = self.job.as_mut()?;
+        let batches = job.drain();
+        self.received |= job.state() == JobState::Crashed;
         let at = self.epoch.map_or(0.0, |e| e.elapsed().as_secs_f64());
         let last = batches.into_iter().next_back()?;
         self.push(at, last.clone());

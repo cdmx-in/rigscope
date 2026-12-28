@@ -341,7 +341,7 @@ mod tests {
                 "Driver",
                 "Vendor",
                 "PCI address",
-                "Link",
+                "Max link",
                 "BIOS"
             ]
         );

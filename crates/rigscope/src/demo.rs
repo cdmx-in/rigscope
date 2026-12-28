@@ -94,7 +94,7 @@ pub fn sections() -> Vec<Section> {
             &["DIMM_A2", "32 GiB", "DDR5", "6000", "6000", "Sample Memory", "SM5-32G-6000-C30", "00000001", "2", "1.35 V"],
             &["DIMM_B2", "32 GiB", "DDR5", "6000", "6000", "Sample Memory", "SM5-32G-6000-C30", "00000002", "2", "1.35 V"],
         ])),
-        section("hardware/gpu", "Graphics", &["GPU", "Name", "VRAM", "Driver", "Vendor", "PCI address", "Link", "BIOS"], rows(&[
+        section("hardware/gpu", "Graphics", &["GPU", "Name", "VRAM", "Driver", "Vendor", "PCI address", "Max link", "BIOS"], rows(&[
             &["Sample graphics A", "Sample graphics A", "12 GiB", "100.10", "Sample Semiconductor", "0000:01:00.0", "PCIe 4.0 x16", "90.00.1A"],
             &["Sample integrated graphics", "Sample integrated graphics", "0.5 GiB", "31.0.1", "Sample Semiconductor", "0000:0e:00.0", "PCIe 4.0 x16", ""],
         ])),

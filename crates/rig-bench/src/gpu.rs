@@ -1268,6 +1268,33 @@ mod tests {
     }
 
     #[test]
+    fn memory_read_kernel_reads_every_vector_once() {
+        use wgpu::BufferUsages as U;
+        let Some(gpu) = software() else { return };
+        // Two workgroups of 256 KiB, with contents that make a skipped or repeated vector change the sum.
+        let data: Vec<u32> = (0..1u32 << 17)
+            .map(|i| i.wrapping_mul(i ^ 0x9E37_79B9))
+            .collect();
+        let input = gpu.buffer(data.len() as u64 * 4, U::STORAGE | U::COPY_DST);
+        gpu.queue
+            .write_buffer(&input, 0, bytemuck::cast_slice(&data));
+        let out = gpu.buffer(input.size() / 256, U::STORAGE | U::COPY_SRC);
+        let readback = gpu.buffer(out.size(), U::MAP_READ | U::COPY_DST);
+        let pipeline = gpu.kernel(include_str!("scenes/memread.wgsl"), &[]);
+        let bind = gpu.bind(
+            &pipeline.get_bind_group_layout(0),
+            &[input.as_entire_binding(), out.as_entire_binding()],
+        );
+        gpu.run(|encoder| {
+            dispatch(encoder, &pipeline, &bind, (2, 1));
+            encoder.copy_buffer_to_buffer(&out, 0, &readback, 0, out.size());
+        })
+        .unwrap();
+        let sum = |w: &[u32]| w.iter().fold(0u32, |a, &b| a.wrapping_add(b));
+        assert_eq!(sum(&words(&gpu.read(&readback, None).unwrap())), sum(&data));
+    }
+
+    #[test]
     fn compute_benchmarks_give_a_figure() {
         let Some(gpu) = software() else { return };
         let options = Options {

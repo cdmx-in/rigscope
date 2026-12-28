@@ -61,21 +61,68 @@ pub fn new_snapshot(
     }
 }
 
+/// Parts a stress test puts under load. `cpu` also stands for the FPU, cache and memory tests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Load {
+    pub cpu: bool,
+    pub gpu: bool,
+    pub disk: bool,
+}
+
+fn temperatures<'a>(
+    readings: &'a [Reading],
+    prefix: &'static str,
+) -> impl Iterator<Item = &'a Reading> {
+    readings.iter().filter(move |r| {
+        r.kind == ReadingKind::Temperature && r.id.starts_with(prefix) && r.value.is_finite()
+    })
+}
+
+/// No sensor reads the processor and an ACPI zone is all there is to go by. A zone may sit next
+/// to the processor rather than in it, so say where the figure comes from.
+pub fn cpu_temperature_is_acpi(readings: &[Reading]) -> bool {
+    temperatures(readings, "cpu/temp/").next().is_none()
+        && temperatures(readings, "acpi/temp/").next().is_some()
+}
+
+/// The sensors that stand for the processor: its own, else the ACPI zones.
+fn cpu_temperatures(readings: &[Reading]) -> impl Iterator<Item = &Reading> {
+    let prefix = if cpu_temperature_is_acpi(readings) {
+        "acpi/temp/"
+    } else {
+        "cpu/temp/"
+    };
+    temperatures(readings, prefix)
+}
+
+/// The processor temperature to show: the package sensor, else the hottest of what stands for it.
+pub fn cpu_temperature(readings: &[Reading]) -> Option<&Reading> {
+    cpu_temperatures(readings)
+        .find(|r| r.id == "cpu/temp/package")
+        .or_else(|| cpu_temperatures(readings).max_by(|a, b| a.value.total_cmp(&b.value)))
+}
+
+/// The temperatures a stress test's limit applies to: those of the parts under load, no others.
+pub fn watched_temperatures(load: Load, readings: &[Reading]) -> impl Iterator<Item = &Reading> {
+    let cpu = load.cpu.then(|| cpu_temperatures(readings));
+    let gpu = load.gpu.then(|| temperatures(readings, "gpu/temp/"));
+    let disk = load.disk.then(|| temperatures(readings, "disk/temp/"));
+    cpu.into_iter()
+        .flatten()
+        .chain(gpu.into_iter().flatten())
+        .chain(disk.into_iter().flatten())
+}
+
 /// Parts under load whose temperature no sensor reads, so a temperature limit cannot protect them.
-/// `cpu` also stands for the FPU, cache and memory tests.
 pub fn missing_temperatures(cpu: bool, gpu: bool, readings: &[Reading]) -> Vec<&'static str> {
-    [(cpu, "cpu/temp/", "CPU"), (gpu, "gpu/temp/", "GPU")]
-        .into_iter()
-        .filter(|(under_load, prefix, _)| {
-            *under_load
-                && !readings.iter().any(|r| {
-                    r.kind == ReadingKind::Temperature
-                        && r.id.starts_with(prefix)
-                        && r.value.is_finite()
-                })
-        })
-        .map(|(_, _, part)| part)
-        .collect()
+    let mut missing = Vec::new();
+    if cpu && cpu_temperature(readings).is_none() {
+        missing.push("CPU");
+    }
+    if gpu && temperatures(readings, "gpu/temp/").next().is_none() {
+        missing.push("GPU");
+    }
+    missing
 }
 
 fn format_time(unix: u64, zone: jiff::tz::TimeZone, format: &str) -> String {

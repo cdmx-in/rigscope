@@ -10,6 +10,7 @@ use eframe::egui::{self, vec2, Frame, Id, Margin, Panel, RichText, Ui};
 use egui_phosphor::regular as icon;
 use rig_bench::{Stress, StressConfig, StressStatus};
 use rig_core::{Reading, ReadingKind};
+use rig_report::Load;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -42,6 +43,10 @@ pub struct Run {
     pub page: Page,
     pub planned: Option<Duration>,
     pub max_temp: Option<f64>,
+    /// What is under test: the temperature limit is for these parts.
+    pub load: Load,
+    /// The CPU figure comes from an ACPI zone.
+    pub acpi: bool,
     pub status: Option<StressStatus>,
     pub samples: VecDeque<Sample>,
     pub ended: Option<Ended>,
@@ -137,6 +142,12 @@ pub fn start(app: &mut App, config: StressConfig, page: Page, max_temp: Option<f
         page,
         planned,
         max_temp,
+        load: Load {
+            cpu: config.cpu || config.fpu || config.cache || config.memory_mib > 0,
+            gpu: config.gpu,
+            disk: config.disk_dir.is_some(),
+        },
+        acpi: false,
         status: None,
         samples: VecDeque::new(),
         ended: None,
@@ -248,7 +259,7 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
         temp: if gpu {
             hottest("gpu/temp/")
         } else {
-            hottest("cpu/temp/")
+            rig_report::cpu_temperature(readings).map(|r| r.value)
         },
         load: if gpu {
             card("load")
@@ -265,10 +276,10 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
     if run.samples.len() > 3600 {
         run.samples.pop_front();
     }
+    run.acpi = rig_report::cpu_temperature_is_acpi(readings);
     let hot = run.max_temp.and_then(|limit| {
-        readings
-            .iter()
-            .filter(|r| r.kind == ReadingKind::Temperature && r.value >= limit)
+        rig_report::watched_temperatures(run.load, readings)
+            .filter(|r| r.value >= limit)
             .max_by(|a, b| a.value.total_cmp(&b.value))
     });
     if let Some(r) = hot {
@@ -289,16 +300,24 @@ pub fn temperature_limit(
     ui: &mut Ui,
     id: &str,
     limit: &mut f64,
-    (cpu, gpu): (bool, bool),
+    load: Load,
     readings: &[Reading],
     fahrenheit: bool,
 ) -> Option<f64> {
     let p = pal(ui);
-    let missing = rig_report::missing_temperatures(cpu, gpu, readings);
+    let missing = rig_report::missing_temperatures(load.cpu, load.gpu, readings);
     for part in &missing {
         widgets::badge(ui, Tone::Warn, &format!("{part} not protected"));
         let why = format!("No {part} temperature sensor. See System, Access.");
         widgets::caption(ui, why);
+    }
+    if load.cpu && rig_report::cpu_temperature_is_acpi(readings) {
+        widgets::badge(ui, Tone::Warn, "CPU watched by ACPI zone");
+        widgets::caption(
+            ui,
+            "No processor temperature sensor. The limit uses the ACPI zone, which may not be \
+             the processor. See System, Access.",
+        );
     }
     if !readings.iter().any(|r| r.kind == ReadingKind::Temperature) {
         if missing.is_empty() {
@@ -333,17 +352,18 @@ pub fn temperature_limit(
     Some(*limit)
 }
 
-pub fn full_load_warning(ui: &mut Ui) {
+/// `unprotected`: parts no temperature limit covers, to repeat them next to the button.
+pub fn full_load_warning(ui: &mut Ui, unprotected: &[&str]) {
     let p = pal(ui);
+    let text = if unprotected.is_empty() {
+        "This runs your hardware at full load. Save your work first.".to_owned()
+    } else {
+        let parts = unprotected.join(" or ");
+        format!("Full load with no {parts} temperature limit. Save your work first.")
+    };
     ui.horizontal_top(|ui| {
         ui.label(RichText::new(icon::WARNING).color(p.warn));
-        ui.add(
-            egui::Label::new(
-                RichText::new("This runs your hardware at full load. Save your work first.")
-                    .size(CAPTION),
-            )
-            .wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(text).size(CAPTION)).wrap());
     });
 }
 
@@ -352,12 +372,12 @@ fn group(ui: &mut Ui, name: &str) {
     ui.label(RichText::new(name).font(theme::semi(14.0)));
 }
 
-fn setup(app: &mut App, ui: &mut Ui) {
+/// What to test and for how long. Returns the temperature limit to run with.
+fn options(app: &mut App, ui: &mut Ui) -> Option<f64> {
     let running = app.heavy.is_some();
     let data = app.data.clone();
     let s = &mut app.stress;
     let fahrenheit = app.settings.fahrenheit;
-    let mut wanted = None;
     widgets::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         if running {
@@ -409,55 +429,72 @@ fn setup(app: &mut App, ui: &mut Ui) {
             &[(10, "10 min"), (15, "15 min"), (60, "1 hour"), (0, "None")],
         );
         group(ui, "Temperature");
-        let limit = temperature_limit(
+        temperature_limit(
             ui,
             "stress-max-temp",
             &mut s.max_temp,
-            (s.cpu || s.fpu || s.cache || s.memory, s.gpu),
+            Load {
+                cpu: s.cpu || s.fpu || s.cache || s.memory,
+                gpu: s.gpu,
+                disk: s.disk,
+            },
             &app.feed.latest,
             fahrenheit,
-        );
-        ui.add_space(6.0);
-        full_load_warning(ui);
-        ui.add_space(4.0);
-        let nothing = !(s.cpu || s.fpu || s.cache || s.memory || s.disk || s.gpu);
-        let blocked = if running {
-            Some("Another test is running. Wait for it or cancel it.")
-        } else {
-            nothing.then_some("Choose at least one test")
-        };
-        if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Start test").clicked() {
-            let config = StressConfig {
-                cpu: s.cpu,
-                fpu: s.fpu,
-                cache: s.cache,
-                memory_mib: if s.memory {
-                    MEMORY_GIB[s.memory_gib.min(MEMORY_GIB.len() - 1)] * 1024
-                } else {
-                    0
-                },
-                disk_dir: s.disk.then(|| app.settings.disk_dir(data.as_deref())),
-                disk_mib: 1024,
-                gpu: s.gpu,
-                gpu_adapter: app
-                    .gpu
-                    .adapters
-                    .as_ref()
-                    .filter(|a| !a.is_empty())
-                    .map(|_| app.gpu.adapter),
-                preview: s.gpu.then(|| app.gpu.preview.clone()),
-                duration: (s.minutes > 0).then(|| Duration::from_secs(u64::from(s.minutes) * 60)),
-                ..StressConfig::default()
-            };
-            wanted = Some((config, limit));
-        }
-    });
-    if let Some((config, limit)) = wanted {
-        if let (Some(dir), false) = (&config.disk_dir, app.demo) {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        start(app, config, Page::Stability, limit);
+        )
+    })
+}
+
+/// The options scroll; the warning and the button stay in view below them in a low window.
+fn setup(app: &mut App, ui: &mut Ui) {
+    // Two lines of warning, the button and the gaps between them.
+    const FOOTER: f32 = 100.0;
+    let limit = egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - FOOTER)
+        .auto_shrink([false, true])
+        .show(ui, |ui| options(app, ui))
+        .inner;
+    let s = &app.stress;
+    let cpu = s.cpu || s.fpu || s.cache || s.memory;
+    ui.add_space(6.0);
+    // The badges above may be scrolled out of sight.
+    let unprotected = rig_report::missing_temperatures(cpu, s.gpu, &app.feed.latest);
+    full_load_warning(ui, &unprotected);
+    ui.add_space(4.0);
+    let nothing = !(s.cpu || s.fpu || s.cache || s.memory || s.disk || s.gpu);
+    let blocked = if app.heavy.is_some() {
+        Some("Another test is running. Wait for it or cancel it.")
+    } else {
+        nothing.then_some("Choose at least one test")
+    };
+    if !widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Start test").clicked() {
+        return;
     }
+    let config = StressConfig {
+        cpu: s.cpu,
+        fpu: s.fpu,
+        cache: s.cache,
+        memory_mib: if s.memory {
+            MEMORY_GIB[s.memory_gib.min(MEMORY_GIB.len() - 1)] * 1024
+        } else {
+            0
+        },
+        disk_dir: s.disk.then(|| app.settings.disk_dir(app.data.as_deref())),
+        disk_mib: 1024,
+        gpu: s.gpu,
+        gpu_adapter: app
+            .gpu
+            .adapters
+            .as_ref()
+            .filter(|a| !a.is_empty())
+            .map(|_| app.gpu.adapter),
+        preview: s.gpu.then(|| app.gpu.preview.clone()),
+        duration: (s.minutes > 0).then(|| Duration::from_secs(u64::from(s.minutes) * 60)),
+        ..StressConfig::default()
+    };
+    if let (Some(dir), false) = (&config.disk_dir, app.demo) {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    start(app, config, Page::Stability, limit);
 }
 
 pub fn result_banner(ui: &mut Ui, run: &Run) {
@@ -576,7 +613,11 @@ fn live(app: &mut App, ui: &mut Ui) {
             (status.errors > 0).then_some(Tone::Bad),
         ),
         (
-            "CPU temperature",
+            if run.acpi {
+                "ACPI zone"
+            } else {
+                "CPU temperature"
+            },
             temperature.map_or_else(
                 || "No sensor".into(),
                 |t| app::reading(ReadingKind::Temperature, t, fahrenheit),
@@ -643,11 +684,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             right: 12,
             ..Margin::ZERO
         }))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| setup(app, ui));
-        });
+        .show(ui, |ui| setup(app, ui));
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(p.bg))
         .show(ui, |ui| {

@@ -3,10 +3,10 @@ use crate::app::{self, App, Page};
 use crate::charts;
 use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, vec2, RichText, Sense, Ui, WidgetText};
 use egui_phosphor::regular as icon;
-use rig_core::ReadingKind;
-use rig_report::Format;
+use rig_report::{AlertConfig, Format, When};
 
 pub const FORMATS: [&str; 5] = ["HTML page", "CSV table", "JSON data", "XML", "Plain text"];
 
@@ -55,22 +55,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// The CPU temperature: the package sensor if there is one.
-fn cpu_temperature(app: &App) -> Option<&rig_core::Reading> {
-    app.feed.get("cpu/temp/package").or_else(|| {
-        app.feed
-            .latest
-            .iter()
-            .find(|r| r.kind == ReadingKind::Temperature && r.id.starts_with("cpu/temp/"))
-    })
-}
-
 fn tiles(app: &mut App, ui: &mut Ui) {
     let tiles = [
         ("CPU load", app.feed.get("cpu/load/total"), "No load sensor"),
         (
-            "CPU temperature",
-            cpu_temperature(app),
+            if rig_report::cpu_temperature_is_acpi(&app.feed.latest) {
+                "ACPI zone temperature"
+            } else {
+                "CPU temperature"
+            },
+            rig_report::cpu_temperature(&app.feed.latest),
             "No sensor. See System, Access.",
         ),
         ("GPU load", app.feed.get("gpu/load/0"), "No GPU sensor"),
@@ -91,12 +85,17 @@ fn tiles(app: &mut App, ui: &mut Ui) {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     widgets::caption(ui, *title);
                     let Some(r) = reading else {
+                        let missing = if app.feed.received {
+                            *missing
+                        } else {
+                            "Reading…"
+                        };
                         ui.label(RichText::new("–").font(theme::mono(30.0)).color(p.muted));
                         ui.add(
-                            egui::Label::new(RichText::new(*missing).size(CAPTION).color(p.muted))
+                            egui::Label::new(RichText::new(missing).size(CAPTION).color(p.muted))
                                 .truncate(),
                         )
-                        .on_hover_text(*missing);
+                        .on_hover_text(missing);
                         return;
                     };
                     let value = app::reading(r.kind, r.value, app.settings.fahrenheit);
@@ -167,12 +166,37 @@ fn health_tone(word: &str) -> Tone {
     }
 }
 
+/// The first inventory is still on its way: nothing has been found missing yet.
+fn reading_inventory(app: &App) -> bool {
+    app.sections.is_empty() && app.inventory_job.is_some()
+}
+
+/// Above this a drive is warm: the user's drive temperature rule, else 65 °C.
+fn drive_limit(alerts: &AlertConfig) -> f64 {
+    alerts
+        .rules
+        .iter()
+        .find_map(|r| match &r.when {
+            When::Reading {
+                id, above: Some(a), ..
+            } if id == "disk/temp/" => Some(*a),
+            _ => None,
+        })
+        .unwrap_or(65.0)
+}
+
 fn health(app: &mut App, ui: &mut Ui) {
     let p = pal(ui);
+    let limit = drive_limit(&app.settings.alerts);
     widgets::card(ui, |ui| {
         widgets::section_title(ui, "Drive health");
         let Some(s) = app.section("hardware/smart").filter(|s| !s.rows.is_empty()) else {
-            widgets::muted(ui, "No drive health was read.");
+            let text = if reading_inventory(app) {
+                "Reading drive health…"
+            } else {
+                "No drive health was read."
+            };
+            widgets::muted(ui, text);
             return;
         };
         let column = |name: &str| s.columns.iter().position(|c| c == name);
@@ -190,16 +214,26 @@ fn health(app: &mut App, ui: &mut Ui) {
                         w => w,
                     };
                     widgets::badge(ui, health_tone(word), word);
-                    let extra: Vec<String> = [(get(temp), ""), (get(life), " life")]
-                        .iter()
-                        .filter(|(v, _)| !v.is_empty())
-                        .map(|(v, s)| format!("{v}{s}"))
-                        .collect();
-                    ui.label(
-                        RichText::new(extra.join(" · "))
-                            .font(theme::mono(CAPTION))
-                            .color(p.muted),
-                    );
+                    // "41 °C", as the inventory words it.
+                    let celsius = get(temp).split_whitespace().next();
+                    let hot = celsius
+                        .and_then(|t| t.parse().ok())
+                        .is_some_and(|t: f64| t > limit);
+                    let mut extra = LayoutJob::default();
+                    let mut add = |text: &str, color| {
+                        let format = TextFormat::simple(theme::mono(CAPTION), color);
+                        extra.append(text, 0.0, format);
+                    };
+                    if hot {
+                        add(&format!("{} {}", icon::WARNING, get(temp)), p.warn);
+                    } else {
+                        add(get(temp), p.muted);
+                    }
+                    if !get(life).is_empty() {
+                        let dot = if get(temp).is_empty() { "" } else { " · " };
+                        add(&format!("{dot}{} life", get(life)), p.muted);
+                    }
+                    ui.label(extra);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(row.first().map_or("", String::as_str)).truncate());
                     });
@@ -224,7 +258,12 @@ fn volumes(app: &mut App, ui: &mut Ui) {
     widgets::card(ui, |ui| {
         widgets::section_title(ui, "Volume use");
         if volumes.is_empty() {
-            widgets::muted(ui, "No volumes were read.");
+            let text = if app.feed.received {
+                "No volumes were read."
+            } else {
+                "Reading volumes…"
+            };
+            widgets::muted(ui, text);
         }
         let p = pal(ui);
         // The name column fits the longest mount point, up to 45 % of the card.
@@ -276,6 +315,11 @@ fn places(app: &mut App, ui: &mut Ui) {
     let mut open = None;
     widgets::card(ui, |ui| {
         widgets::section_title(ui, "Last benchmark results");
+        // Past results are read with the inventory.
+        if reading_inventory(app) && app.latest.is_empty() {
+            widgets::muted(ui, "Reading past results…");
+            return;
+        }
         let mut done: Vec<_> = app
             .benches
             .iter()
@@ -348,4 +392,25 @@ pub fn ordinal(n: usize) -> String {
         _ => "th",
     };
     format!("{n}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_is_warm_above_the_users_own_rule() {
+        let mut alerts = AlertConfig::default();
+        assert_eq!(drive_limit(&alerts), 65.0);
+        for rule in &mut alerts.rules {
+            if let When::Reading { id, above, .. } = &mut rule.when {
+                if id == "disk/temp/" {
+                    *above = Some(55.0);
+                }
+            }
+        }
+        assert_eq!(drive_limit(&alerts), 55.0);
+        alerts.rules.clear();
+        assert_eq!(drive_limit(&alerts), 65.0);
+    }
 }

@@ -128,7 +128,8 @@ pub const COLUMNS: &[&str] = &[
     "Driver",
     "Vendor",
     "PCI address",
-    "Link",
+    // The maximum: the current speed follows the power state, so it would change between snapshots.
+    "Max link",
     "BIOS",
 ];
 
@@ -357,6 +358,7 @@ mod os {
 mod os {
     use super::{key, Gpu};
     use crate::sensors::reading;
+    use crate::util::d3dkmt_mhz;
     use crate::windows::{device_link, query, text};
     use rig_core::{Reading, ReadingKind};
     use std::ffi::c_void;
@@ -513,7 +515,7 @@ mod os {
                         format!("gpu/clock/{n}/memory"),
                         "memory clock",
                         Clock,
-                        perf.MemoryFrequency as f64 / 1e6,
+                        d3dkmt_mhz(perf.MemoryFrequency),
                     );
                     // Tenths of a percent of the power limit, not watts.
                     add(
@@ -540,7 +542,7 @@ mod os {
                         format!("gpu/clock/{n}"),
                         "clock",
                         Clock,
-                        node.data.Frequency as f64 / 1e6,
+                        d3dkmt_mhz(node.data.Frequency),
                     );
                     add(
                         format!("gpu/voltage/{n}"),

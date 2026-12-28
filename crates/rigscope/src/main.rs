@@ -16,7 +16,7 @@ mod ui_tests;
 mod widgets;
 
 use app::{App, Page};
-use eframe::egui;
+use eframe::egui::{self, ViewportCommand};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -69,6 +69,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(out)
+}
+
+/// Points of the monitor's height a window cannot use: the taskbar (48) and its title bar (32).
+const TASKBAR_AND_TITLE: f32 = 80.0;
+
+/// Whether a window with this content can be shown whole above the taskbar. Both in points.
+fn fits(content: egui::Vec2, monitor: egui::Vec2) -> bool {
+    content.x <= monitor.x && content.y + TASKBAR_AND_TITLE <= monitor.y
 }
 
 /// Panics, also those of background jobs, end up in crash.log.
@@ -139,7 +147,10 @@ fn main() -> ExitCode {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Rigscope")
         .with_app_id("rigscope")
-        .with_inner_size(args.size.unwrap_or([1280.0, 800.0]))
+        .with_inner_size(args.size.unwrap_or([1200.0, 720.0]))
+        // Near the top: where Windows puts it, a window that fits can still reach under the
+        // taskbar. A saved position replaces this one.
+        .with_position([40.0, 20.0])
         .with_min_inner_size([900.0, 600.0])
         // Screenshot runners often have a small desktop.
         .with_clamp_size_to_monitor_size(!shooting);
@@ -154,11 +165,23 @@ fn main() -> ExitCode {
 
     let single = run.as_ref().and_then(|r| r.1.clone());
     let shot_run = run.map(|r| r.0);
-    let (page, theme) = (args.page, args.theme);
+    let (page, theme, size) = (args.page, args.theme, args.size);
     let started = eframe::run_native(
         "Rigscope",
         options,
         Box::new(move |cc| {
+            // eframe restores the saved window here, also in runs that do not save it.
+            let ctx = &cc.egui_ctx;
+            if let Some(size) = size {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+            } else if shot_run.is_none() {
+                let (window, monitor) =
+                    ctx.input(|i| (i.viewport().inner_rect, i.viewport().monitor_size));
+                if window.zip(monitor).is_some_and(|(w, m)| !fits(w.size(), m)) {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+                }
+            }
             let mut app = App::new(&cc.egui_ctx, demo, data);
             app.theme_override = theme;
             app.apply_theme();
@@ -206,6 +229,18 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_that_would_reach_under_the_taskbar_does_not_fit() {
+        // 1920 x 1080 at 125 % and at 150 %, in points.
+        let (at_125, at_150) = (egui::vec2(1536.0, 864.0), egui::vec2(1280.0, 720.0));
+        let default = egui::vec2(1200.0, 720.0);
+        assert!(fits(default, at_125));
+        assert!(!fits(default, at_150));
+        // The size 0.1.0 opened with and saved.
+        assert!(!fits(egui::vec2(1280.0, 800.0), at_125));
+        assert!(!fits(egui::vec2(1600.0, 700.0), at_125));
+    }
 
     #[test]
     fn arguments() {

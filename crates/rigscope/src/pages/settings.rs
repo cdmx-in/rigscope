@@ -190,13 +190,47 @@ fn references(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// The command field as program and arguments. Double quotes keep spaces together and `""` inside
+/// them is a quote. A backslash is an ordinary character: these are Windows paths.
+fn split_command(text: &str) -> Vec<String> {
+    let (mut args, mut arg, mut quoted) = (Vec::new(), None::<String>, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.next_if_eq(&'"').is_some() => {
+                arg.get_or_insert_default().push('"');
+            }
+            '"' => {
+                quoted = !quoted;
+                arg.get_or_insert_default();
+            }
+            c if c.is_whitespace() && !quoted => args.extend(arg.take()),
+            c => arg.get_or_insert_default().push(c),
+        }
+    }
+    args.extend(arg);
+    args
+}
+
+/// The text `split_command` turns back into `args`.
+fn join_command(args: &[String]) -> String {
+    let quote = |a: &String| {
+        if a.is_empty() || a.contains(|c: char| c.is_whitespace() || c == '"') {
+            format!("\"{}\"", a.replace('"', "\"\""))
+        } else {
+            a.clone()
+        }
+    };
+    args.iter().map(quote).collect::<Vec<_>>().join(" ")
+}
+
 fn alerts(app: &mut App, ui: &mut Ui) {
     widgets::card(ui, |ui| {
         widgets::section_title(ui, "Alert delivery");
         let text = app
             .settings_view
             .command
-            .get_or_insert_with(|| app.settings.alerts.command.join(" "));
+            .get_or_insert_with(|| join_command(&app.settings.alerts.command));
         let mut changed = false;
         row(ui, "Command", |ui| {
             let width = ui.available_width();
@@ -211,9 +245,9 @@ fn alerts(app: &mut App, ui: &mut Ui) {
             )
             .changed();
         });
-        widgets::caption(ui, "Run for every alert, without a shell, with RIGSCOPE_HOST, RIGSCOPE_RULE and RIGSCOPE_MESSAGE set. Arguments are split at spaces.");
+        widgets::caption(ui, "Run for every alert, without a shell, with RIGSCOPE_HOST, RIGSCOPE_RULE and RIGSCOPE_MESSAGE set. Arguments are split at spaces; put double quotes around one that has a space, such as a path under Program Files.");
         if changed {
-            app.settings.alerts.command = text.split_whitespace().map(str::to_owned).collect();
+            app.settings.alerts.command = split_command(text);
         }
         row(ui, "Log file", |ui| {
             path_text(ui, app.settings.alerts.log_file.as_deref());
@@ -254,4 +288,43 @@ fn about(ui: &mut Ui) {
         });
         widgets::caption(ui, "Fonts: IBM Plex Sans Condensed and IBM Plex Mono, SIL Open Font License 1.1. Icons: Phosphor, MIT.");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_split_at_spaces_outside_quotes() {
+        let check = |text: &str, args: &[&str]| assert_eq!(split_command(text), args, "{text}");
+        check("  notify.exe  --loud ", &["notify.exe", "--loud"]);
+        check(
+            r#""C:\Program Files\Sample\send.exe" --to "a b""#,
+            &[r"C:\Program Files\Sample\send.exe", "--to", "a b"],
+        );
+        check(
+            r"\\server\share\x.cmd C:\dir\",
+            &[r"\\server\share\x.cmd", r"C:\dir\"],
+        );
+        check(r#"--name="a b" """#, &["--name=a b", ""]);
+        check(r#"say "a ""quoted"" word""#, &["say", r#"a "quoted" word"#]);
+        check(r#""C:\Program Fi"#, &[r"C:\Program Fi"]);
+        check("", &[]);
+    }
+
+    #[test]
+    fn a_saved_command_reads_back_as_the_same_list() {
+        let args = [
+            r"C:\Program Files\Sample\send.exe",
+            "",
+            "plain",
+            r"C:\dir with space\",
+            r#"a "quoted" word"#,
+            r#"""#,
+            "tab\there",
+        ]
+        .map(str::to_owned);
+        assert_eq!(split_command(&join_command(&args)), args);
+        assert_eq!(join_command(&args[2..3]), "plain");
+    }
 }

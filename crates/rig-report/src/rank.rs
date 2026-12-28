@@ -419,6 +419,7 @@ pub fn rank_for(
         (Some((rank, of)), Some(percent)) => format!("{} of {of} machines, faster than {percent}% of the others.", ordinal(rank)),
         (Some((rank, of)), None) => format!("{} of {of} machines.", ordinal(rank)),
         _ if !result.value.is_finite() => "This result is not a number, so it cannot be ranked.".into(),
+        _ if fleet.is_some() => "No other machine in the results folder has run this test yet.".into(),
         _ => "Only this PC has been measured. Set a results folder to see where it fits among your other machines.".into(),
     };
     Ranking {

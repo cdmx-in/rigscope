@@ -1084,3 +1084,42 @@ fn a_flooded_folder_stops_at_the_limits() {
     assert_eq!(f.errors.len(), MAX_ERRORS + 1);
     assert!(f.errors[MAX_ERRORS].1.starts_with("5 more"));
 }
+
+#[test]
+fn a_temperature_limit_watches_only_what_is_under_load() {
+    let sensor = |id: &str, value| rig_core::Reading {
+        id: id.into(),
+        label: id.into(),
+        kind: rig_core::ReadingKind::Temperature,
+        value,
+    };
+    // A laptop without a processor sensor: a hot ACPI zone, a card and a drive.
+    let laptop = [
+        sensor("acpi/temp/0", 94.0),
+        sensor("gpu/temp/0", 60.0),
+        sensor("disk/temp/0", 74.0),
+    ];
+    let ids = |cpu, gpu, disk, readings| {
+        watched_temperatures(Load { cpu, gpu, disk }, readings)
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false, false, true, &laptop), ["disk/temp/0"]);
+    assert_eq!(ids(false, true, false, &laptop), ["gpu/temp/0"]);
+    assert_eq!(ids(true, false, false, &laptop), ["acpi/temp/0"]);
+    assert!(cpu_temperature_is_acpi(&laptop));
+    assert!(missing_temperatures(true, true, &laptop).is_empty());
+
+    // With a processor sensor the zone is left alone.
+    let desktop = [
+        sensor("acpi/temp/0", 101.0),
+        sensor("cpu/temp/ccd1", 70.0),
+        sensor("cpu/temp/package", 65.0),
+    ];
+    assert_eq!(
+        ids(true, false, false, &desktop),
+        ["cpu/temp/ccd1", "cpu/temp/package"]
+    );
+    assert!(!cpu_temperature_is_acpi(&desktop));
+    assert_eq!(cpu_temperature(&desktop).unwrap().id, "cpu/temp/package");
+}

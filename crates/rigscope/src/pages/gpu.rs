@@ -383,11 +383,14 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 ui,
                 "gpu-max-temp",
                 &mut app.gpu.max_temp,
-                (false, true),
+                rig_report::Load {
+                    gpu: true,
+                    ..Default::default()
+                },
                 &app.feed.latest,
                 app.settings.fahrenheit,
             );
-            stress::full_load_warning(ui);
+            stress::full_load_warning(ui, &[]);
         } else {
             widgets::caption(
                 ui,
@@ -480,7 +483,7 @@ fn stats(app: &mut App, ui: &mut Ui) {
     let fps = if running(app) {
         format!("{:.0}", app.gpu.fps)
     } else {
-        dash()
+        "Idle".into()
     };
     let average = if history.is_empty() {
         dash()

@@ -203,6 +203,12 @@ fn stressing(app: &mut App, ctx: &Context, on: Page, outcome: &Outcome) {
         page: on,
         planned: Some(Duration::from_secs(900)),
         max_temp: Some(if on == Page::Gpu { 95.0 } else { 100.0 }),
+        load: rig_report::Load {
+            cpu: on != Page::Gpu,
+            gpu: on == Page::Gpu,
+            disk: false,
+        },
+        acpi: false,
         status: Some(status),
         samples: samples(seconds),
         ended: (!running).then_some(stress::Ended::Limit),
@@ -289,6 +295,7 @@ shots! {
         a.latest.clear();
         a.rankings.clear();
         a.feed = Default::default();
+        a.feed.push(0.0, Vec::new());
     };
     "hardware-loading", true, |a, ctx| {
         a.page = Page::Hardware;
@@ -395,7 +402,8 @@ shots! {
     "alerts-dialog", true, |a, _| {
         a.page = Page::Alerts;
         if let Some(rule) = a.settings.alerts.rules.first().cloned() {
-            a.alerts.editing = Some(alerts::draft(rule, Some(0), None));
+            let fahrenheit = a.settings.fahrenheit;
+            a.alerts.editing = Some(alerts::draft(rule, Some(0), None, fahrenheit));
         }
     };
     "select-open", true, |a, ctx| {
