@@ -94,6 +94,50 @@ impl Scan {
         self.elapsed = elapsed;
         self.progress = p;
     }
+
+    /// Time still needed at the speed of the last 60 samples, about a minute. None when the scan
+    /// is over or there is not enough to go by yet.
+    pub fn left(&self) -> Option<Duration> {
+        let recent = &self.speed[self.speed.len().saturating_sub(60)..];
+        if self.finished.is_some() || recent.len() < 5 {
+            return None;
+        }
+        let mib_per_s = recent.iter().map(|s| s.1).sum::<f64>() / recent.len() as f64;
+        let bytes = self.progress.total_bytes - self.progress.done_bytes;
+        Duration::try_from_secs_f64(bytes as f64 / (mib_per_s * 1_048_576.0)).ok()
+    }
+
+    fn fraction(&self) -> f64 {
+        self.progress.done_bytes as f64 / self.progress.total_bytes.max(1) as f64
+    }
+}
+
+/// Time in the running strip and the share done.
+pub fn timing(app: &App, ran: Duration) -> (String, Option<f32>) {
+    let mut time = app::clock(ran);
+    let Some(scan) = &app.drives.scan else {
+        return (time, None);
+    };
+    if let Some(left) = scan.left() {
+        time = format!("{time}, about {} left", app::span(left));
+    }
+    (time, Some(scan.fraction() as f32))
+}
+
+/// Text of the running strip: which drive or file is being read.
+pub fn progress(app: &App) -> String {
+    let Some(scan) = &app.drives.scan else {
+        return "Drive scan".to_owned();
+    };
+    let drive = benchmarks::drives(app)
+        .into_iter()
+        .find(|d| d.1 == scan.path)
+        .map(|d| d.0);
+    let name = drive.unwrap_or_else(|| {
+        let file = scan.path.file_name().unwrap_or(scan.path.as_os_str());
+        file.to_string_lossy().into_owned()
+    });
+    format!("Scanning {name}")
 }
 
 #[derive(Default)]
@@ -342,11 +386,7 @@ fn result(app: &mut App, ui: &mut Ui) {
     };
     let p = pal(ui);
     let pr = &scan.progress;
-    let fraction = if pr.total_bytes == 0 {
-        0.0
-    } else {
-        pr.done_bytes as f64 / pr.total_bytes as f64
-    };
+    let fraction = scan.fraction();
     let bad = pr.bad_offsets.len();
     match &scan.finished {
         Some(Err(e)) => widgets::banner(ui, Tone::Bad, &format!("Scan failed: {e}")),
@@ -387,7 +427,7 @@ fn result(app: &mut App, ui: &mut Ui) {
         );
         ui.horizontal_wrapped(|ui| {
             let speed = format!("{} MiB/s", app::number(pr.mib_per_s));
-            let text = format!(
+            let mut text = format!(
                 "{:.0} %  ·  {} of {}  ·  {speed}  ·  {} unreadable  ·  {}",
                 fraction * 100.0,
                 size(pr.done_bytes),
@@ -395,6 +435,10 @@ fn result(app: &mut App, ui: &mut Ui) {
                 app::thousands(bad as f64, 0),
                 app::span(scan.elapsed).replace(' ', "\u{a0}")
             );
+            if let Some(left) = scan.left() {
+                let left = format!("about {} left", app::span(left)).replace(' ', "\u{a0}");
+                text = format!("{text}  ·  {left}");
+            }
             ui.label(RichText::new(text).font(theme::mono(13.0)).color(p.muted));
         });
     });
@@ -469,6 +513,25 @@ mod tests {
         assert_eq!(cell_of(8_000, 8_000), CELLS - 1);
         assert_eq!(cell_of(u64::MAX - 1, u64::MAX), CELLS - 1);
         assert_eq!(cell_of(5, 0), CELLS - 1);
+    }
+
+    #[test]
+    fn time_left_comes_from_the_bytes_left_and_the_recent_speed() {
+        let mut s = Scan::new("x".into());
+        let step = |done: u64| ScanProgress {
+            done_bytes: done << 20,
+            total_bytes: 1000 << 20,
+            mib_per_s: 2.0,
+            bad_offsets: vec![],
+        };
+        for i in 1..=4 {
+            s.update(step(i * 2), Duration::from_secs(i));
+        }
+        assert_eq!(s.left(), None, "too soon to say");
+        s.update(step(10), Duration::from_secs(5));
+        assert_eq!(s.left(), Some(Duration::from_secs(495)));
+        s.finished = Some(Ok(()));
+        assert_eq!(s.left(), None);
     }
 
     #[test]

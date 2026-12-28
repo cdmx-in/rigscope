@@ -8,6 +8,7 @@ use eframe::egui::{self, accesskit::Role, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use rig_core::{Reading, ReadingKind};
+use rig_report::When;
 
 fn app(demo: bool) -> Harness<'static, App> {
     let mut harness = Harness::builder()
@@ -111,6 +112,159 @@ fn a_running_benchmark_can_be_cancelled_and_blocks_other_runs() {
 }
 
 #[test]
+fn the_gpu_buttons_stay_in_view_and_the_verdict_comes_first() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Gpu;
+    h.run_steps(3);
+    let button = h.get_by_label("Run benchmark").rect();
+    assert!(button.bottom() <= 588.0, "{button:?}");
+    shot(&mut h, "gpu-failed");
+    let button = h.get_by_label("Start stress test").rect();
+    assert!(button.bottom() <= 588.0, "{button:?}");
+    let verdict = h.get_by_label_contains("Failed: 12 errors").rect();
+    assert!(verdict.bottom() <= h.get_by_label("Preview").rect().top());
+    dump(&mut h, "gpu-failed-small");
+}
+
+#[test]
+fn stopping_a_test_that_has_run_for_minutes_is_asked_about() {
+    let mut h = app(true);
+    shot(&mut h, "stability-running");
+    h.get_by_label_contains("of 15:00");
+    let ran_on = |h: &Harness<'_, App>| h.state().heavy.as_ref().is_some_and(|j| !j.cancelled());
+    h.get_by_label("Stop test").click();
+    h.run_steps(4);
+    dump(&mut h, "stop-question");
+    h.get_by_label("Keep running").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Keep running").is_none() && ran_on(&h));
+    h.get_by_label("Stop test").click();
+    h.run_steps(4);
+    h.get_by_label("Stop now").click();
+    h.run_steps(4);
+    assert!(!ran_on(&h));
+}
+
+#[test]
+fn the_running_strip_names_the_test_and_opens_its_page() {
+    let mut h = app(true);
+    for (state, link, page) in [
+        ("stability-running", "Open Stability", Page::Stability),
+        ("gpu-running", "Open GPU test", Page::Gpu),
+        ("drives-running", "Open Drive scan", Page::Drives),
+    ] {
+        shot(&mut h, state);
+        h.state_mut().page = Page::Settings;
+        h.run_steps(3);
+        h.get_by_label(link).click();
+        h.run_steps(3);
+        assert_eq!(h.state().page, page);
+    }
+    h.get_by_label("Scanning Sample hard drive 8 TB");
+    // The estimate is in the strip and on the page.
+    h.get_by_label_contains(", about 4 h");
+    h.get_by_label_contains("about\u{a0}4\u{a0}h");
+}
+
+#[test]
+fn a_new_alert_is_counted_in_the_sidebar_until_the_page_is_opened() {
+    let mut h = app(true);
+    h.state_mut().raise(crate::demo::alerts()[..2].to_vec());
+    h.run_steps(3);
+    dump(&mut h, "alerts-unread");
+    h.get_by_label("Alerts, 2 new").click();
+    h.run_steps(3);
+    assert_eq!((h.state().page, h.state().alerts.unread), (Page::Alerts, 0));
+    assert!(h.query_by_label("Alerts, 2 new").is_none());
+}
+
+#[test]
+fn a_rule_is_written_from_a_sensor_row_without_typing_an_id() {
+    let mut h = app(true);
+    let app = h.state_mut();
+    app.page = Page::Sensors;
+    // Without the pinned charts the first rows are in view.
+    app.settings.pinned.clear();
+    h.run_steps(3);
+    let rules = h.state().settings.alerts.rules.len();
+    let bell = "Alert me about CPU package";
+    dump(&mut h, "sensors-bell");
+    h.get_by_label(bell).click();
+    h.run_steps(4);
+    let watched = |h: &Harness<'_, App>| match &h.state().alerts.editing.as_ref().unwrap().rule.when
+    {
+        When::Reading { id, .. } => id.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(watched(&h), "cpu/temp/package");
+    // Another sensor is found by name, in the list.
+    let search = h.get_by_role_and_label(Role::TextInput, "Search sensors");
+    search.focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Search sensors")
+        .type_text("ccd");
+    h.run_steps(3);
+    dump(&mut h, "alert-picker");
+    h.get_by_label_contains("CPU CCD 1  ·  ").click();
+    h.run_steps(3);
+    assert_eq!(watched(&h), "cpu/temp/ccd1");
+    let name = &h.state().alerts.editing.as_ref().unwrap().rule.name;
+    assert_eq!(name, "CPU CCD 1");
+    assert!(h.query_by_label("Sensor id").is_none());
+    h.get_by_label("Advanced").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Sensor id");
+    dump(&mut h, "alert-picker-advanced");
+    let above = h.get_by_role_and_label(Role::TextInput, "Above, °C");
+    above.focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Above, °C")
+        .type_text("80");
+    h.run_steps(3);
+    h.get_by_label("Save rule").click();
+    h.run_steps(4);
+    assert!(h.state().alerts.editing.is_none());
+    assert_eq!(h.state().settings.alerts.rules.len(), rules + 1);
+    assert_eq!(h.state().page, Page::Sensors);
+    assert!(
+        h.get_by_label(bell).is_focused(),
+        "focus goes back to the bell"
+    );
+}
+
+#[test]
+fn the_stop_temperature_shows_the_reading_and_its_range() {
+    let mut h = app(true);
+    let app = h.state_mut();
+    app.page = Page::Stability;
+    app.feed.latest = vec![Reading {
+        id: "cpu/temp/package".into(),
+        label: "CPU package".into(),
+        kind: ReadingKind::Temperature,
+        value: 97.0,
+    }];
+    h.run_steps(3);
+    h.get_by_label("Now 97 °C (CPU package)");
+    h.get_by_label("Close to the limit");
+    // Said again next to the button, which stays in view.
+    h.get_by_label("Now 97 °C, close to the 100 °C limit. Save your work first.");
+    assert!(h.get_by_label("Start test").rect().bottom() <= 588.0);
+    assert!(h.query_by_label("Between 40 and 120 °C").is_none());
+    let field = h.get_by_role_and_label(Role::TextInput, "Stop at temperature");
+    field.focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Stop at temperature")
+        .type_text("9");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Between 40 and 120 °C").scroll_to_me();
+    h.run_steps(4);
+    assert_eq!(h.state().stress.max_temp, 100.0);
+    dump(&mut h, "stability-close-to-limit");
+}
+
+#[test]
 fn escape_closes_a_dialog_and_focus_returns() {
     let mut h = app(true);
     h.state_mut().page = Page::Alerts;
@@ -174,6 +328,121 @@ fn table_header_sorts_and_the_filter_narrows() {
     assert_eq!(h.state().inventory.filter, "Runtime 1");
     h.get_by_label("Sample Runtime 1");
     assert!(h.query_by_label("Sample Program 2").is_none());
+}
+
+#[test]
+fn the_audit_filter_stays_at_the_smallest_size() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Audit;
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F);
+    h.run_steps(3);
+    let field = h.get_by_role_and_label(Role::TextInput, "Filter");
+    assert!(field.is_focused(), "Ctrl+F");
+    field.type_text("SAMPLE-04");
+    h.run_steps(3);
+    assert!(h
+        .query_by_role_and_label(Role::Label, "SAMPLE-01")
+        .is_none());
+    dump(&mut h, "audit-filtered");
+    h.get_by_label("Clear filter").click();
+    h.run_steps(3);
+    assert!(h.state().audit.filter.is_empty());
+    h.get_by_role_and_label(Role::Label, "SAMPLE-01");
+    assert!(h.query_by_label("Clear filter").is_none());
+}
+
+#[test]
+fn another_computers_inventory_belongs_to_audit_and_leads_back() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Audit;
+    h.state_mut().audit.filter = "SAMPLE-0".into();
+    h.run_steps(3);
+    let open = |h: &mut Harness<'_, App>| {
+        h.get_by_role_and_label(Role::Label, "SAMPLE-04").click();
+        h.run_steps(3);
+        assert_eq!(h.state().page, Page::Hardware);
+        assert!(h.state().viewing.is_some());
+    };
+    // The same name is in the sidebar and above the page; the sidebar is 208 wide.
+    fn button<'a>(h: &'a Harness<'_, App>, name: &'a str, sidebar: bool) -> egui_kittest::Node<'a> {
+        h.get_all_by_role_and_label(Role::Button, name)
+            .find(|n| (n.rect().right() <= 208.0) == sidebar)
+            .expect(name)
+    }
+    let marked = |h: &Harness<'_, App>, name| {
+        let node = button(h, name, true);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    open(&mut h);
+    let row = h.state().audit.table.selected;
+    assert!(marked(&h, "Audit") && !marked(&h, "Hardware"));
+    h.get_by_role_and_label(Role::RadioButton, "Software")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().page == Page::Software && h.state().viewing.is_some());
+    assert!(marked(&h, "Audit"));
+    button(&h, "Audit", false).click();
+    h.run_steps(3);
+    let now = h.state();
+    assert!(now.page == Page::Audit && now.viewing.is_none());
+    assert_eq!(
+        (now.audit.filter.as_str(), now.audit.table.selected),
+        ("SAMPLE-0", row)
+    );
+    // The sidebar and its shortcuts always mean this PC.
+    open(&mut h);
+    button(&h, "Hardware", true).click();
+    h.run_steps(3);
+    assert!(h.state().viewing.is_none() && marked(&h, "Hardware"));
+    h.state_mut().page = Page::Audit;
+    h.run_steps(3);
+    open(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Num3);
+    h.run_steps(3);
+    assert!(h.state().page == Page::Software && h.state().viewing.is_none());
+}
+
+#[test]
+fn a_second_read_shows_that_it_runs_and_that_it_failed() {
+    let mut h = app(true);
+    let read = rig_report::local_time(h.state().taken);
+    let failed = format!("Could not refresh. Showing data from {read}.");
+    assert!(h.query_by_label(&failed).is_none());
+    shot(&mut h, "hardware-refreshing");
+    h.get_by_label("Reading…");
+    shot(&mut h, "overview-refresh-failed");
+    h.get_by_label(&failed);
+    h.get_by_label("This computer");
+    h.state_mut().page = Page::Hardware;
+    h.run_steps(3);
+    h.get_by_label(&failed);
+    // Another computer's page is not about this read.
+    shot(&mut h, "audit-machine");
+    h.state_mut().inventory_crashed = true;
+    h.run_steps(3);
+    assert!(h.query_by_label(&failed).is_none());
+}
+
+#[test]
+fn a_cell_that_starts_mid_name_still_names_it_whole() {
+    let mut h = app(true);
+    shot(&mut h, "software-filter");
+    let end = "Professional Edition with Extended Language Support (x64)";
+    assert!(h.query_all_by_label_contains(end).next().is_some());
+    // Names with ligatures, or that change length in lower case, are drawn too.
+    let sections = std::sync::Arc::make_mut(&mut h.state_mut().sections);
+    let programs = sections.iter_mut().find(|s| s.id == "software/programs");
+    for (i, row) in programs
+        .expect("sample programs")
+        .rows
+        .iter_mut()
+        .enumerate()
+    {
+        row[0] = ["Office file suite ", "İİİİ suite "][i % 2].repeat(4);
+    }
+    h.run_steps(4);
+    dump(&mut h, "software-filter-mixed");
 }
 
 #[test]

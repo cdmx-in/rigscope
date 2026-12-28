@@ -184,6 +184,26 @@ pub fn toggle_button(ui: &mut Ui, icon: &str, name: &str, on: bool) -> Response 
     r.on_hover_text(name)
 }
 
+/// The read-again button. Its arrow turns while a read is running.
+pub fn refresh_button(ui: &mut Ui, name: &str, busy: bool) -> Response {
+    if !busy {
+        return icon_button(ui, icon::ARROW_CLOCKWISE, name);
+    }
+    let r = icon_button(ui, "", "Reading…");
+    let color = pal(ui).accent;
+    let arrow = icon::ARROW_CLOCKWISE.to_owned();
+    let galley = ui.painter().layout_no_wrap(arrow, theme::body(16.0), color);
+    let turn = (ui.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU;
+    let at = r.rect.center() - galley.size() / 2.0;
+    ui.painter().add(
+        egui::epaint::TextShape::new(at, galley, color)
+            .with_angle_and_anchor(turn, Align2::CENTER_CENTER),
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(33));
+    r
+}
+
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut Ui,
     name: &str,
@@ -480,7 +500,10 @@ pub fn text_field(
         );
         left += 22.0;
     }
-    let inner = Rect::from_min_max(pos2(left, rect.top()), rect.max - vec2(8.0, 0.0));
+    // A filter can be emptied with one click.
+    let clear = icon == icon::MAGNIFYING_GLASS && !text.is_empty();
+    let right = if clear { 32.0 } else { 8.0 };
+    let inner = Rect::from_min_max(pos2(left, rect.top()), rect.max - vec2(right, 0.0));
     let r = ui.place(
         inner,
         egui::TextEdit::singleline(text)
@@ -492,30 +515,47 @@ pub fn text_field(
             .desired_width(inner.width()),
     );
     r.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), name));
+    if clear {
+        let at = Rect::from_center_size(rect.right_center() - vec2(17.0, 0.0), Vec2::splat(28.0));
+        if ui
+            .place(at, |ui: &mut Ui| icon_button(ui, icon::X, "Clear filter"))
+            .clicked()
+        {
+            text.clear();
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
     r
 }
 
-/// A number typed into a small field; keeps the old value while the text is not a number.
+/// A number typed into a small field; keeps the old value while the text is not a number in
+/// `range`. True once the field was left like that, so the caller can say what is allowed.
 pub fn number_field(
     ui: &mut Ui,
     id: Id,
     name: &str,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
-) {
+) -> bool {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| format!("{value}"));
     let r = text_field(ui, id, name, &mut text, "", "", 72.0);
-    if let Ok(n) = text.trim().parse::<f64>() {
-        if range.contains(&n) {
-            *value = n;
-        }
+    let typed = text.trim().parse::<f64>().ok();
+    let typed = typed.filter(|n| range.contains(n));
+    if let Some(n) = typed {
+        *value = n;
     }
+    let refused = id.with("refused");
     if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
+        ui.data_mut(|d| {
+            d.insert_temp(id, text);
+            d.insert_temp(refused, typed.is_none());
+        });
+        false
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
+        ui.data(|d| d.get_temp(refused)).unwrap_or(false)
     }
 }
 

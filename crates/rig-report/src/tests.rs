@@ -644,6 +644,34 @@ fn reading_alerts_wait_repeat_and_rearm() {
 }
 
 #[test]
+fn a_rule_on_one_sensor_leaves_its_longer_named_neighbours_alone() {
+    let load = |n: u32| Reading {
+        id: format!("cpu/load/{n}"),
+        label: format!("CPU thread {n} load"),
+        kind: rig_core::ReadingKind::Load,
+        value: 99.0,
+    };
+    let fired = |id: &str| {
+        let mut w = Watcher::new(AlertConfig {
+            rules: vec![Rule {
+                name: "Busy".into(),
+                enabled: true,
+                when: When::Reading {
+                    id: id.into(),
+                    above: Some(90.0),
+                    below: None,
+                    for_seconds: 0,
+                },
+            }],
+            ..AlertConfig::default()
+        });
+        w.readings(0, &[load(1), load(10)]).len()
+    };
+    assert_eq!(fired("cpu/load/1"), 1);
+    assert_eq!(fired("cpu/load/"), 2);
+}
+
+#[test]
 fn inventory_alerts() {
     let smart = |health: &str| {
         section(

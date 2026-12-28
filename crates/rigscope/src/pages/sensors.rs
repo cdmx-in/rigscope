@@ -2,6 +2,7 @@
 use crate::app::{self, App};
 use crate::charts::{self, Chart, Series};
 use crate::jobs::{self, Job, JobState};
+use crate::pages::alerts;
 use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
 use eframe::egui::{
@@ -10,6 +11,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use rig_core::{Reading, ReadingKind};
+use rig_report::{Rule, When};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -173,7 +175,7 @@ fn start_log(app: &mut App) {
     });
 }
 
-fn group_name(kind: ReadingKind) -> &'static str {
+pub fn group_name(kind: ReadingKind) -> &'static str {
     match kind {
         ReadingKind::Temperature => "Temperatures",
         ReadingKind::Load => "Load",
@@ -262,6 +264,23 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    alerts::dialog(app, ui.ctx());
+}
+
+/// Opens the rule editor for this one sensor; the limit is left to type.
+fn alert_on(app: &mut App, r: &Reading, back: egui::Id) {
+    let rule = Rule {
+        name: r.label.clone(),
+        enabled: true,
+        when: When::Reading {
+            id: r.id.clone(),
+            above: None,
+            below: None,
+            for_seconds: 30,
+        },
+    };
+    let fahrenheit = app.settings.fahrenheit;
+    app.alerts.editing = Some(alerts::draft(rule, None, Some(back), fahrenheit));
 }
 
 fn pinned_charts(app: &mut App, ui: &mut Ui) {
@@ -355,7 +374,8 @@ fn rows(app: &mut App, ui: &mut Ui, title: &str, readings: &[&Reading]) {
     } else {
         &["Value", "Min", "Max"]
     };
-    let fixed = VALUE * columns.len() as f32 + spark + 44.0;
+    // Two buttons at the end of each row.
+    let fixed = VALUE * columns.len() as f32 + spark + 72.0;
     ui.spacing_mut().item_spacing.y = 0.0;
     let (head, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     ui.painter().text(
@@ -423,16 +443,22 @@ fn rows(app: &mut App, ui: &mut Ui, title: &str, readings: &[&Reading]) {
         }
         if let Some(s) = stat {
             let area = egui::Rect::from_min_size(
-                pos2(row.right() - spark - 32.0, row.top() + 5.0),
+                pos2(row.right() - spark - 60.0, row.top() + 5.0),
                 vec2(spark - 12.0, 20.0),
             );
             let skip = s.history.len().saturating_sub(120);
             charts::sparkline(ui, area, s.history.iter().skip(skip).map(|h| h.1), p.accent);
         }
-        let pin =
-            egui::Rect::from_min_size(pos2(row.right() - 28.0, row.top() + 1.0), vec2(28.0, 28.0));
-        let mut over = ui.new_child(UiBuilder::new().max_rect(pin).id_salt(("pin", &r.id)));
+        let buttons =
+            egui::Rect::from_min_size(pos2(row.right() - 56.0, row.top() + 1.0), vec2(56.0, 28.0));
+        let mut over = ui.new_child(
+            UiBuilder::new()
+                .max_rect(buttons)
+                .layout(egui::Layout::right_to_left(egui::Align::Center))
+                .id_salt(("pin", &r.id)),
+        );
         let ui = &mut over;
+        ui.spacing_mut().item_spacing.x = 0.0;
         let on = app.settings.pinned.contains(&r.id);
         let name = format!("{} {}", if on { "Unpin" } else { "Pin" }, r.label);
         let glyph = if on {
@@ -446,6 +472,10 @@ fn rows(app: &mut App, ui: &mut Ui, title: &str, readings: &[&Reading]) {
             } else {
                 app.settings.pinned.push(r.id.clone());
             }
+        }
+        let bell = widgets::icon_button(ui, icon::BELL, &format!("Alert me about {}", r.label));
+        if bell.clicked() {
+            alert_on(app, r, bell.id);
         }
     }
 }
