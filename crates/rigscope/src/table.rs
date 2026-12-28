@@ -391,7 +391,8 @@ pub fn show(
                 })
                 .collect();
             // Each column has 8 px of margin on both sides.
-            let room = ui.available_width() - 16.0 * n as f32 - 10.0;
+            let room =
+                ui.available_width() - 17.0 * n as f32 - ui.spacing().scroll.allocated_width();
             let (widths, overflow) = fit(&natural, room);
             let mut table = |ui: &mut Ui| {
                 let height = ui.available_height();

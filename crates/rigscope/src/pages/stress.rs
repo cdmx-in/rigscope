@@ -732,7 +732,6 @@ pub fn log(ui: &mut Ui, lines: &[String]) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let p = pal(ui);
     app.header(ui, "Loads the hardware and checks every result", |_, _| {});
     let narrow = ui.available_width() < 760.0;
     Panel::left("stress-setup")
@@ -745,7 +744,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }))
         .show(ui, |ui| setup(app, ui));
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
             widgets::page_scroll(ui, "stress-live", |ui| live(app, ui));
         });

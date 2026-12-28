@@ -3,6 +3,7 @@
 
 mod app;
 mod charts;
+mod decor;
 mod demo;
 mod jobs;
 mod pages;

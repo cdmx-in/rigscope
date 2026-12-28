@@ -261,7 +261,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     }
     let narrow = ui.available_width() < 760.0;
-    let p = pal(ui);
     Panel::left("bench-list")
         .exact_size(if narrow { 264.0 } else { 320.0 })
         .resizable(false)
@@ -272,7 +271,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }))
         .show(ui, |ui| list(app, ui, narrow));
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
             widgets::page_scroll(ui, ("bench", app.bench.selected.clone()), |ui| {
                 detail(app, ui)
