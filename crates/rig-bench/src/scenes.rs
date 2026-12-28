@@ -632,6 +632,13 @@ pub(super) fn bench(
             }
         }
     }
+    // The loop can end before anything collected the first preview copy, on a very slow GPU.
+    if let Some(preview) = &mut preview {
+        for frame in pending {
+            gpu.wait(frame)?;
+        }
+        preview.update(gpu, fps);
+    }
     let (average, low) = frame_rates(&mut times);
     let mut detail = format!(
         "{}x{}, 1% low {low:.1} fps, {:.2} ms average",
