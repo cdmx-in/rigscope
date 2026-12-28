@@ -159,6 +159,9 @@ pub struct Inventory {
     previous: Option<Snapshot>,
 }
 
+/// Stopping a test that has run this long is asked about first.
+const ASK_BEFORE_STOP: Duration = Duration::from_secs(180);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Closing {
     No,
@@ -204,6 +207,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     pub focus_filter: bool,
     closing: Closing,
+    /// The "Stop the test?" question is open.
+    ask_stop: bool,
 
     pub inventory: inventory::State,
     pub sensors: sensors::State,
@@ -255,6 +260,7 @@ impl App {
             toasts: Vec::new(),
             focus_filter: false,
             closing: Closing::No,
+            ask_stop: false,
             inventory: Default::default(),
             sensors: Default::default(),
             bench: Default::default(),
@@ -419,6 +425,7 @@ impl App {
                 ));
             self.alert_log.insert(0, a);
             self.alert_log.truncate(500);
+            self.alerts.unread += 1;
         }
     }
 
@@ -595,6 +602,9 @@ impl App {
             return;
         }
         self.keys(ui.ctx());
+        if self.page == Page::Alerts {
+            self.alerts.unread = 0;
+        }
         let narrow = ui.ctx().content_rect().width() < 900.0;
         let p = pal(ui);
         Panel::left("nav")
@@ -780,7 +790,18 @@ impl App {
         let p = pal(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let selected = self.page == page;
-        r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, page.title()));
+        let unread = if page == Page::Alerts {
+            self.alerts.unread
+        } else {
+            0
+        };
+        r.widget_info(|| {
+            let name = match unread {
+                0 => page.title().to_owned(),
+                n => format!("{}, {n} new", page.title()),
+            };
+            WidgetInfo::selected(Role::Button, true, selected, name)
+        });
         let hover = ui.ctx().animate_bool(r.id, r.hovered());
         if selected {
             ui.painter().rect_filled(rect, 6.0, p.raised);
@@ -817,6 +838,26 @@ impl App {
                 font,
                 p.text,
             );
+        }
+        if unread > 0 {
+            // On the icon rail it sits on the icon's corner.
+            let at = if narrow {
+                pos2(rect.center().x + 10.0, rect.top() + 8.0)
+            } else {
+                pos2(rect.right() - 18.0, rect.center().y)
+            };
+            let count = if unread > 99 {
+                "99+".to_owned()
+            } else {
+                unread.to_string()
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(count, theme::semi(11.0), p.on_accent);
+            let pill = Rect::from_center_size(at, vec2((galley.size().x + 10.0).max(17.0), 17.0));
+            ui.painter().rect_filled(pill, 8.5, p.accent);
+            ui.painter()
+                .galley(pill.center() - galley.size() / 2.0, galley, p.on_accent);
         }
         widgets::focus_ring(ui, &r, rect.shrink(1.0), 6);
         if r.clicked() {
@@ -859,14 +900,33 @@ impl App {
         let Some(heavy) = &self.heavy else { return };
         let p = pal(ui);
         let stopping = heavy.cancelled();
-        let elapsed = clock(heavy.started().elapsed());
-        let (name, action) = match heavy {
-            Heavy::Bench(_) => (benchmarks::progress(self), "Cancel"),
-            Heavy::Stress(_) => (stress::progress(self), "Stop test"),
-            Heavy::Scan(_) => ("Drive scan".to_owned(), "Cancel"),
+        let ran = heavy.started().elapsed();
+        // What it is, the button, the page it belongs to, the time and the share done.
+        let (name, action, page, (time, done)) = match heavy {
+            Heavy::Bench(_) => {
+                // The GPU page starts benchmarks too.
+                // ponytail: the same GPU test run later from Benchmarks also leads to the GPU page.
+                let page = if self.bench.queue == self.gpu.last {
+                    Page::Gpu
+                } else {
+                    Page::Benchmarks
+                };
+                let name = benchmarks::progress(self);
+                (name, "Cancel", page, (clock(ran), None))
+            }
+            Heavy::Stress(_) => {
+                let run = self.stress.run.as_ref();
+                let page = run.map_or(Page::Stability, |r| r.page);
+                let timing = stress::timing(run.and_then(|r| r.planned), ran);
+                (stress::progress(self), "Stop test", page, timing)
+            }
+            Heavy::Scan(_) => {
+                let timing = drives::timing(self, ran);
+                (drives::progress(self), "Cancel", Page::Drives, timing)
+            }
         };
         ui.add_space(6.0);
-        Frame::new()
+        let strip = Frame::new()
             .fill(p.accent.gamma_multiply(0.10))
             .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.55)))
             .corner_radius(8)
@@ -891,51 +951,102 @@ impl App {
                             );
                         } else if widgets::button(ui, Kind::Secondary, icon::STOP, action).clicked()
                         {
-                            self.cancel_heavy();
+                            if ran < ASK_BEFORE_STOP {
+                                self.cancel_heavy();
+                            } else {
+                                self.ask_stop = true;
+                            }
                         }
-                        ui.label(
-                            RichText::new(elapsed)
-                                .font(theme::mono(13.0))
-                                .color(p.muted),
-                        );
+                        ui.label(RichText::new(time).font(theme::mono(13.0)).color(p.muted));
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.label(RichText::new(icon::PULSE).size(16.0).color(p.accent));
+                            let rest = ui.max_rect();
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(icon::PULSE).size(16.0).color(p.accent),
+                                )
+                                .selectable(false),
+                            );
                             ui.add(
                                 egui::Label::new(RichText::new(name).font(theme::semi(14.5)))
+                                    .selectable(false)
                                     .truncate(),
                             );
+                            // Added last, so it is on top of the text and takes the click.
+                            let id = ui.scope_id().with("open-test");
+                            let open = ui.interact(rest, id, Sense::click());
+                            let hint = format!("Open {}", page.title());
+                            open.widget_info(|| WidgetInfo::labeled(Role::Link, true, &hint));
+                            widgets::focus_ring(ui, &open, rest, 6);
+                            let open = open
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(hint);
+                            if open.clicked() {
+                                self.page = page;
+                                self.viewing = None;
+                            }
                         });
                     },
                 );
             });
+        if let Some(done) = done {
+            let frame = strip.response.rect;
+            let track = Rect::from_min_max(
+                pos2(frame.left() + 8.0, frame.bottom() - 3.0),
+                pos2(frame.right() - 8.0, frame.bottom() - 1.0),
+            );
+            ui.painter()
+                .rect_filled(track, 1.0, p.accent.gamma_multiply(0.25));
+            let mut filled = track;
+            filled.set_width(track.width() * done.clamp(0.0, 1.0));
+            ui.painter().rect_filled(filled, 1.0, p.accent);
+        }
     }
 
+    /// Asks before a running test is ended, by closing the window or by the strip's button.
     fn close_dialog(&mut self, ctx: &egui::Context) {
-        if self.closing != Closing::Ask {
+        let closing = self.closing == Closing::Ask;
+        if !closing && !self.ask_stop {
             return;
         }
-        if self.heavy.is_none() {
-            self.closing = Closing::No;
+        let Some(heavy) = &self.heavy else {
+            self.ask_stop = false;
+            if closing {
+                self.closing = Closing::No;
+            }
             return;
-        }
+        };
+        let (title, text, stop) = if closing {
+            let text = "Closing stops the test. Its result is lost.".to_owned();
+            ("A test is still running", text, "Stop and close")
+        } else {
+            let ran = span(heavy.started().elapsed());
+            let text = format!("It has run for {ran}. A stopped test cannot be resumed.");
+            ("Stop the test?", text, "Stop now")
+        };
         let mut choice = None;
-        let dismissed = widgets::modal(ctx, "A test is still running", 380.0, |ui| {
-            widgets::muted(ui, "Closing stops the test. Its result is lost.");
+        let dismissed = widgets::modal(ctx, title, 380.0, |ui| {
+            widgets::muted(ui, text);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if widgets::button(ui, Kind::Primary, "", "Keep running").clicked() {
                     choice = Some(false);
                 }
-                if widgets::button(ui, Kind::Danger, "", "Stop and close").clicked() {
+                if widgets::button(ui, Kind::Danger, "", stop).clicked() {
                     choice = Some(true);
                 }
             });
         });
         if choice == Some(true) {
             self.cancel_heavy();
-            self.closing = Closing::Leaving(Instant::now());
+            self.ask_stop = false;
+            if closing {
+                self.closing = Closing::Leaving(Instant::now());
+            }
         } else if dismissed || choice == Some(false) {
-            self.closing = Closing::No;
+            self.ask_stop = false;
+            if closing {
+                self.closing = Closing::No;
+            }
         }
     }
 

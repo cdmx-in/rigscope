@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "when", rename_all = "snake_case")]
 pub enum When {
-    /// `id` is a prefix: "cpu/temp/" matches all of them.
+    /// `id` is one sensor's id, else a prefix: "cpu/temp/" matches all of them.
     Reading {
         id: String,
         above: Option<f64>,
@@ -148,7 +148,16 @@ impl Watcher {
             else {
                 continue;
             };
-            for r in readings.iter().filter(|r| r.id.starts_with(id.as_str())) {
+            // "cpu/load/1" is that thread alone, not also threads 10 to 19.
+            let exact = readings.iter().any(|r| r.id == *id);
+            let matches = |r: &&Reading| {
+                if exact {
+                    r.id == *id
+                } else {
+                    r.id.starts_with(id.as_str())
+                }
+            };
+            for r in readings.iter().filter(matches) {
                 let key = (i, r.id.clone());
                 let limit = match (above, below) {
                     (Some(a), _) if r.value > *a => format!("above {a}"),

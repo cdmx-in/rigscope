@@ -228,6 +228,29 @@ pub fn progress(app: &App) -> String {
     }
 }
 
+/// Time in the running strip and the share done: "5:12 of 15:00" when the run has a limit.
+pub fn timing(planned: Option<Duration>, ran: Duration) -> (String, Option<f32>) {
+    let Some(planned) = planned else {
+        return (app::clock(ran), None);
+    };
+    // Stopping the workers takes a moment longer than the limit.
+    let ran = ran.min(planned);
+    (
+        format!("{} of {}", app::clock(ran), app::clock(planned)),
+        Some(ran.as_secs_f32() / planned.as_secs_f32()),
+    )
+}
+
+/// The hottest of the sensors the temperature limit is for.
+fn hottest_watched(load: Load, readings: &[Reading]) -> Option<&Reading> {
+    rig_report::watched_temperatures(load, readings).max_by(|a, b| a.value.total_cmp(&b.value))
+}
+
+/// The sensor already within 5 °C of `limit`, or past it: a test would stop almost at once.
+pub fn close_to(load: Load, readings: &[Reading], limit: f64) -> Option<&Reading> {
+    hottest_watched(load, readings).filter(|r| limit - r.value <= 5.0)
+}
+
 /// One point per sensor poll, and the temperature limit.
 pub fn sample(app: &mut App, readings: &[Reading]) {
     let chosen = gpu_page::chosen(app).to_owned();
@@ -277,11 +300,9 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
         run.samples.pop_front();
     }
     run.acpi = rig_report::cpu_temperature_is_acpi(readings);
-    let hot = run.max_temp.and_then(|limit| {
-        rig_report::watched_temperatures(run.load, readings)
-            .filter(|r| r.value >= limit)
-            .max_by(|a, b| a.value.total_cmp(&b.value))
-    });
+    let hot = run
+        .max_temp
+        .and_then(|limit| hottest_watched(run.load, readings).filter(|r| r.value >= limit));
     if let Some(r) = hot {
         if run.ended.is_none() {
             run.ended = Some(Ended::Temperature(format!(
@@ -333,33 +354,60 @@ pub fn temperature_limit(
         }
     };
     let from = |v: f64| if fahrenheit { (v - 32.0) / 1.8 } else { v };
+    let unit = if fahrenheit { "°F" } else { "°C" };
     let before = to(*limit);
     let mut shown = before;
-    widgets::row(ui, |ui| {
+    let rejected = widgets::row(ui, |ui| {
         ui.label("Stop at");
-        widgets::number_field(
+        let rejected = widgets::number_field(
             ui,
             Id::unique(id),
             "Stop at temperature",
             &mut shown,
             to(40.0)..=to(120.0),
         );
-        ui.label(RichText::new(if fahrenheit { "°F" } else { "°C" }).color(p.muted));
+        ui.label(RichText::new(unit).color(p.muted));
+        rejected
     });
     if shown != before {
         *limit = from(shown);
     }
+    if rejected {
+        let text = format!("Between {} and {} {unit}", to(40.0), to(120.0));
+        ui.label(RichText::new(text).color(p.warn));
+    }
+    if let Some(r) = hottest_watched(load, readings) {
+        let now = app::reading(r.kind, r.value, fahrenheit);
+        widgets::caption(ui, format!("Now {now} ({})", r.label));
+    }
+    if close_to(load, readings, *limit).is_some() {
+        widgets::badge(ui, Tone::Warn, "Close to the limit");
+        widgets::caption(ui, "The test could stop almost at once.");
+    }
     Some(*limit)
 }
 
-/// `unprotected`: parts no temperature limit covers, to repeat them next to the button.
-pub fn full_load_warning(ui: &mut Ui, unprotected: &[&str]) {
+/// `unprotected`: parts no temperature limit covers. `close`: the sensor near the limit, with the
+/// limit. Both are said again here, next to the button.
+pub fn full_load_warning(
+    ui: &mut Ui,
+    unprotected: &[&str],
+    close: Option<(&Reading, f64)>,
+    fahrenheit: bool,
+) {
     let p = pal(ui);
-    let text = if unprotected.is_empty() {
-        "This runs your hardware at full load. Save your work first.".to_owned()
-    } else {
+    let degrees = |c| app::reading(ReadingKind::Temperature, c, fahrenheit);
+    let text = if !unprotected.is_empty() {
         let parts = unprotected.join(" or ");
         format!("Full load with no {parts} temperature limit. Save your work first.")
+    } else if let Some((r, limit)) = close {
+        format!(
+            "Now {}, close to the {} limit. Save your work first.",
+            degrees(r.value),
+            degrees(limit)
+        )
+    } else {
+        "This runs your hardware at full load. Save your work first.".to_owned()
     };
     ui.horizontal_top(|ui| {
         ui.label(RichText::new(icon::WARNING).color(p.warn));
@@ -444,21 +492,32 @@ fn options(app: &mut App, ui: &mut Ui) -> Option<f64> {
     })
 }
 
-/// The options scroll; the warning and the button stay in view below them in a low window.
-fn setup(app: &mut App, ui: &mut Ui) {
-    // Two lines of warning, the button and the gaps between them.
-    const FOOTER: f32 = 100.0;
-    let limit = egui::ScrollArea::vertical()
-        .max_height(ui.available_height() - FOOTER)
+/// Two lines of warning, the button and the gaps between them.
+pub const FOOTER: f32 = 100.0;
+
+/// What `options` draws scrolls; the `footer` points below it stay in view in a low window.
+pub fn scroll_above<R>(ui: &mut Ui, footer: f32, options: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - footer)
         .auto_shrink([false, true])
-        .show(ui, |ui| options(app, ui))
-        .inner;
+        .show(ui, options)
+        .inner
+}
+
+fn setup(app: &mut App, ui: &mut Ui) {
+    let limit = scroll_above(ui, FOOTER, |ui| options(app, ui));
     let s = &app.stress;
     let cpu = s.cpu || s.fpu || s.cache || s.memory;
     ui.add_space(6.0);
     // The badges above may be scrolled out of sight.
     let unprotected = rig_report::missing_temperatures(cpu, s.gpu, &app.feed.latest);
-    full_load_warning(ui, &unprotected);
+    let load = Load {
+        cpu,
+        gpu: s.gpu,
+        disk: s.disk,
+    };
+    let close = limit.and_then(|l| Some((close_to(load, &app.feed.latest, l)?, l)));
+    full_load_warning(ui, &unprotected, close, app.settings.fahrenheit);
     ui.add_space(4.0);
     let nothing = !(s.cpu || s.fpu || s.cache || s.memory || s.disk || s.gpu);
     let blocked = if app.heavy.is_some() {
@@ -695,6 +754,45 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_strip_counts_up_to_the_time_limit() {
+        let secs = Duration::from_secs;
+        let (text, done) = timing(Some(secs(900)), secs(312));
+        assert_eq!(text, "5:12 of 15:00");
+        assert!((done.unwrap() - 0.3467).abs() < 0.001, "{done:?}");
+        assert_eq!(
+            timing(Some(secs(900)), secs(903)),
+            ("15:00 of 15:00".into(), Some(1.0))
+        );
+        assert_eq!(timing(None, secs(312)), ("5:12".into(), None));
+    }
+
+    #[test]
+    fn close_to_the_limit_looks_at_the_parts_under_load() {
+        let reading = |id: &str, value| Reading {
+            id: id.into(),
+            label: id.into(),
+            kind: ReadingKind::Temperature,
+            value,
+        };
+        let all = [
+            reading("cpu/temp/package", 95.0),
+            reading("gpu/temp/0", 60.0),
+        ];
+        let cpu = Load {
+            cpu: true,
+            ..Default::default()
+        };
+        let gpu = Load {
+            gpu: true,
+            ..Default::default()
+        };
+        assert!(close_to(cpu, &all, 100.0).is_some());
+        assert!(close_to(cpu, &all, 101.0).is_none());
+        assert!(close_to(cpu, &all, 90.0).is_some(), "already past it");
+        assert!(close_to(gpu, &all, 95.0).is_none());
+    }
 
     #[test]
     fn pass_needs_a_reached_limit_verified_work_and_no_errors() {

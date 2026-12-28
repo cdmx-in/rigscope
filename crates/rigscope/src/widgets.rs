@@ -495,27 +495,34 @@ pub fn text_field(
     r
 }
 
-/// A number typed into a small field; keeps the old value while the text is not a number.
+/// A number typed into a small field; keeps the old value while the text is not a number in
+/// `range`. True once the field was left like that, so the caller can say what is allowed.
 pub fn number_field(
     ui: &mut Ui,
     id: Id,
     name: &str,
     value: &mut f64,
     range: std::ops::RangeInclusive<f64>,
-) {
+) -> bool {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| format!("{value}"));
     let r = text_field(ui, id, name, &mut text, "", "", 72.0);
-    if let Ok(n) = text.trim().parse::<f64>() {
-        if range.contains(&n) {
-            *value = n;
-        }
+    let typed = text.trim().parse::<f64>().ok();
+    let typed = typed.filter(|n| range.contains(n));
+    if let Some(n) = typed {
+        *value = n;
     }
+    let refused = id.with("refused");
     if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
+        ui.data_mut(|d| {
+            d.insert_temp(id, text);
+            d.insert_temp(refused, typed.is_none());
+        });
+        false
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
+        ui.data(|d| d.get_temp(refused)).unwrap_or(false)
     }
 }
 

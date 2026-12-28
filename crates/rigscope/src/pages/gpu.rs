@@ -317,7 +317,8 @@ fn scene_card(ui: &mut Ui, scene: (&str, &str, &str), selected: bool) -> egui::R
     r
 }
 
-fn controls(app: &mut App, ui: &mut Ui) {
+/// The choices, which scroll. Returns the temperature limit to stress with.
+fn controls(app: &mut App, ui: &mut Ui) -> Option<f64> {
     let busy = app.heavy.is_some();
     let mut limit = None;
     let adapters = app.gpu.adapters.clone().unwrap_or_default();
@@ -390,27 +391,53 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 &app.feed.latest,
                 app.settings.fahrenheit,
             );
-            stress::full_load_warning(ui, &[]);
         } else {
             widgets::caption(
                 ui,
                 "Always 1920 x 1080 with the preview on, so scores compare.",
             );
         }
-        ui.add_space(2.0);
-        let blocked = busy.then_some("Another test is running. Wait for it or cancel it.");
-        if app.gpu.stress_mode {
-            if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Start stress test")
-                .clicked()
-            {
-                start_stress(app, limit);
-            }
-        } else if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Run benchmark")
-            .clicked()
-        {
-            start_bench(app);
-        }
     });
+    limit
+}
+
+/// The warning and the button stay in view below the choices, as on the Stability page.
+fn setup(app: &mut App, ui: &mut Ui) {
+    // In benchmark mode the button is alone down there.
+    let footer = if app.gpu.stress_mode {
+        stress::FOOTER
+    } else {
+        48.0
+    };
+    let limit = stress::scroll_above(ui, footer, |ui| controls(app, ui));
+    ui.add_space(6.0);
+    if app.gpu.stress_mode {
+        let load = rig_report::Load {
+            gpu: true,
+            ..Default::default()
+        };
+        let readings = &app.feed.latest;
+        // The badges above may be scrolled out of sight.
+        let unprotected = rig_report::missing_temperatures(false, true, readings);
+        let close = limit.and_then(|l| Some((stress::close_to(load, readings, l)?, l)));
+        stress::full_load_warning(ui, &unprotected, close, app.settings.fahrenheit);
+        ui.add_space(4.0);
+        let blocked = app.blocked();
+        if widgets::button_if(ui, blocked, Kind::Primary, icon::PLAY, "Start stress test").clicked()
+        {
+            start_stress(app, limit);
+        }
+    } else if widgets::button_if(
+        ui,
+        app.blocked(),
+        Kind::Primary,
+        icon::PLAY,
+        "Run benchmark",
+    )
+    .clicked()
+    {
+        start_bench(app);
+    }
 }
 
 fn scene_ids(app: &App) -> Vec<String> {
@@ -536,12 +563,26 @@ fn stats(app: &mut App, ui: &mut Ui) {
     stress::stat_tiles(ui, &tiles, per_row);
 }
 
+/// Whether it failed comes before the picture and the numbers, as on the Stability page.
+fn verdict(app: &App, ui: &mut Ui) {
+    if app.gpu.stress_mode {
+        if let Some(run) = app.stress.run.as_ref().filter(|r| r.page == Page::Gpu) {
+            stress::result_banner(ui, run);
+        }
+        return;
+    }
+    for id in scene_ids(app) {
+        if let Some(e) = app.bench.errors.get(&id) {
+            widgets::banner(ui, Tone::Warn, &format!("{id}: {e}"));
+        }
+    }
+}
+
 fn results(app: &mut App, ui: &mut Ui) {
     if app.gpu.stress_mode {
         let Some(run) = app.stress.run.as_ref().filter(|r| r.page == Page::Gpu) else {
             return;
         };
-        stress::result_banner(ui, run);
         let fahrenheit = app.settings.fahrenheit;
         let convert = move |c: f64| if fahrenheit { c * 1.8 + 32.0 } else { c };
         stress::run_chart(ui, run, "Frame rate", "FPS", None, None, |s| s.fps);
@@ -561,11 +602,6 @@ fn results(app: &mut App, ui: &mut Ui) {
         return;
     }
     let ids = scene_ids(app);
-    for id in &ids {
-        if let Some(e) = app.bench.errors.get(id) {
-            widgets::banner(ui, Tone::Warn, &format!("{id}: {e}"));
-        }
-    }
     let done: Vec<_> = ids
         .iter()
         .filter_map(|id| app.latest.get(id).map(|r| r.1.clone()))
@@ -657,16 +693,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             right: 12,
             ..Margin::ZERO
         }))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| controls(app, ui));
-        });
+        .show(ui, |ui| setup(app, ui));
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(p.bg))
         .show(ui, |ui| {
             widgets::page_scroll(ui, "gpu-live", |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
+                verdict(app, ui);
                 preview_card(app, ui);
                 stats(app, ui);
                 results(app, ui);
