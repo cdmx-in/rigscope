@@ -1,12 +1,70 @@
 //! Alert rules and the alerts fired while the window is open.
 use crate::app::{self, App};
+use crate::pages::sensors;
 use crate::table;
 use crate::theme::{pal, CAPTION};
-use crate::widgets::{self, Kind};
+use crate::widgets::{self, Kind, Tone};
 use eframe::egui::{self, Id, RichText, Ui};
 use egui_phosphor::regular as icon;
-use rig_core::Section;
+use rig_core::{Reading, ReadingKind, Section};
 use rig_report::{Alert, Rule, When};
+
+/// Sensor id prefixes in words.
+const SENSORS: [(&str, &str, ReadingKind); 14] = {
+    use ReadingKind::{Clock, Fan, Load, Power, Temperature, Voltage};
+    [
+        ("cpu/temp/", "Processor temperature", Temperature),
+        ("gpu/temp/", "GPU temperature", Temperature),
+        ("disk/temp/", "Drive temperature", Temperature),
+        ("acpi/temp/", "ACPI zone temperature", Temperature),
+        ("cpu/load/", "Processor load", Load),
+        ("gpu/load/", "GPU load", Load),
+        ("memory/load", "Memory in use", Load),
+        ("volume/used/", "Volume use", Load),
+        ("cpu/clock/", "Processor clock", Clock),
+        ("gpu/clock/", "GPU clock", Clock),
+        ("cpu/power/", "Processor power", Power),
+        ("gpu/power/", "GPU power", Power),
+        ("cpu/voltage/", "Processor voltage", Voltage),
+        ("gpu/fan/", "GPU fan speed", Fan),
+    ]
+};
+
+/// Temperature ids are "cpu/temp/...", "board/x/temp1" and the like.
+fn is_temperature(id: &str) -> bool {
+    id.contains("/temp")
+}
+
+/// A saved limit as the settings show it. Rules are saved in °C.
+fn shown(celsius: f64, fahrenheit: bool) -> f64 {
+    if fahrenheit {
+        ((celsius * 1.8 + 32.0) * 100.0).round() / 100.0
+    } else {
+        celsius
+    }
+}
+
+/// A typed limit as it is saved.
+fn saved(typed: f64, fahrenheit: bool) -> f64 {
+    if fahrenheit {
+        ((typed - 32.0) / 1.8 * 100.0).round() / 100.0
+    } else {
+        typed
+    }
+}
+
+/// The unit of the sensors a rule's id stands for, if that is known.
+fn unit(id: &str, readings: &[Reading], fahrenheit: bool) -> Option<&'static str> {
+    if is_temperature(id) {
+        return Some(if fahrenheit { "°F" } else { "°C" });
+    }
+    let found = readings
+        .iter()
+        .find(|r| r.id.starts_with(id))
+        .map(|r| r.kind);
+    let known = || SENSORS.iter().find(|s| id.starts_with(s.0)).map(|s| s.2);
+    found.or_else(known).map(ReadingKind::unit)
+}
 
 /// The dialog's copy of a rule, with numbers as text.
 pub struct Draft {
@@ -17,6 +75,8 @@ pub struct Draft {
     below: String,
     seconds: String,
     values: String,
+    /// Temperature limits are typed in °F.
+    fahrenheit: bool,
     /// Focus goes back here when the dialog closes.
     back: Option<Id>,
 }
@@ -28,8 +88,9 @@ pub struct State {
     pub table: table::State,
 }
 
-pub fn draft(rule: Rule, index: Option<usize>, back: Option<Id>) -> Draft {
-    let number = |v: &Option<f64>| v.map_or_else(String::new, |v| v.to_string());
+pub fn draft(rule: Rule, index: Option<usize>, back: Option<Id>, fahrenheit: bool) -> Draft {
+    let in_f = fahrenheit && matches!(&rule.when, When::Reading { id, .. } if is_temperature(id));
+    let number = |v: &Option<f64>| v.map_or_else(String::new, |v| shown(v, in_f).to_string());
     let (above, below, seconds, values) = match &rule.when {
         When::Reading {
             above,
@@ -51,6 +112,7 @@ pub fn draft(rule: Rule, index: Option<usize>, back: Option<Id>) -> Draft {
         below,
         seconds,
         values,
+        fahrenheit,
         back,
         rule,
     }
@@ -82,7 +144,9 @@ impl Draft {
                 below,
                 for_seconds,
             } => {
-                (*above, *below) = (number(&self.above)?, number(&self.below)?);
+                let in_f = self.fahrenheit && is_temperature(id);
+                let limit = |s| number(s).map(|v| v.map(|v| saved(v, in_f)));
+                (*above, *below) = (limit(&self.above)?, limit(&self.below)?);
                 *for_seconds = self
                     .seconds
                     .trim()
@@ -117,7 +181,13 @@ impl Draft {
     }
 }
 
-fn describe(when: &When) -> String {
+/// The rule in words: the sensor's own name or its group's, limits with their unit, and the
+/// inventory's titles for sections. What has no name is shown as it is saved.
+fn describe(when: &When, readings: &[Reading], sections: &[Section], fahrenheit: bool) -> String {
+    let title = |id: &str| {
+        let found = sections.iter().find(|s| s.id == id);
+        found.map_or_else(|| id.to_owned(), |s| s.title.clone())
+    };
     match when {
         When::Reading {
             id,
@@ -125,22 +195,34 @@ fn describe(when: &When) -> String {
             below,
             for_seconds,
         } => {
-            let limits: Vec<String> = [
-                above.map(|v| format!("above {v}")),
-                below.map(|v| format!("below {v}")),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            format!("{id} {} for {for_seconds} s", limits.join(" or "))
+            let sensor = readings.iter().find(|r| &r.id == id);
+            let name = sensor
+                .map(|r| r.label.as_str())
+                .or_else(|| SENSORS.iter().find(|s| s.0 == id).map(|s| s.1))
+                .unwrap_or(id);
+            let unit = unit(id, readings, fahrenheit).map_or_else(String::new, |u| format!(" {u}"));
+            let in_f = fahrenheit && is_temperature(id);
+            let limits: Vec<String> = [("above", above), ("below", below)]
+                .into_iter()
+                .filter_map(|(word, v)| Some(format!("{word} {}{unit}", shown((*v)?, in_f))))
+                .collect();
+            format!("{name} {} for {for_seconds} s", limits.join(" or "))
         }
-        When::Changed { section } => format!("Anything under {section} changes"),
+        When::Changed { section } => format!("Anything in {} changes", title(section)),
         When::Cell {
             section,
             column,
             is,
-        } => format!("{section}: {column} is {}", is.join(" or ")),
+        } => format!("{}: {column} is {}", title(section), is.join(" or ")),
     }
+}
+
+/// A sensor rule that nothing read on this PC so far matches: it cannot fire.
+fn never_matches(when: &When, feed: &sensors::Feed) -> bool {
+    let When::Reading { id, .. } = when else {
+        return false;
+    };
+    feed.received && !feed.stats.keys().any(|k| k.starts_with(id.as_str()))
 }
 
 fn rules(app: &mut App, ui: &mut Ui) {
@@ -165,12 +247,14 @@ fn rules(app: &mut App, ui: &mut Ui) {
                         },
                         None,
                         Some(r.id),
+                        app.settings.fahrenheit,
                     ));
                 }
             });
         });
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut edit = None;
+        let fahrenheit = app.settings.fahrenheit;
         for (i, rule) in app.settings.alerts.rules.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.set_min_height(32.0);
@@ -185,22 +269,32 @@ fn rules(app: &mut App, ui: &mut Ui) {
                         &format!("Edit {}", rule.name),
                     );
                     if r.clicked() {
-                        edit = Some(draft(rule.clone(), Some(i), Some(r.id)));
+                        edit = Some(draft(rule.clone(), Some(i), Some(r.id), fahrenheit));
+                    }
+                    if never_matches(&rule.when, &app.feed) {
+                        widgets::badge(ui, Tone::Warn, "No sensor").on_hover_text(
+                            "No sensor on this PC matches this rule, so it never fires.",
+                        );
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(200.0, 20.0),
+                            egui::vec2(170.0, 20.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.set_width(200.0);
+                                ui.set_width(170.0);
                                 ui.add(egui::Label::new(&rule.name).truncate());
                             },
                         );
                         ui.add(
                             egui::Label::new(
-                                RichText::new(describe(&rule.when))
-                                    .size(CAPTION)
-                                    .color(p.muted),
+                                RichText::new(describe(
+                                    &rule.when,
+                                    &app.feed.latest,
+                                    &app.sections,
+                                    fahrenheit,
+                                ))
+                                .size(CAPTION)
+                                .color(p.muted),
                             )
                             .truncate(),
                         );
@@ -242,13 +336,17 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
         "New rule"
     };
     let error = d.finish().err();
+    let (readings, fahrenheit) = (&app.feed.latest, d.fahrenheit);
     let dismissed = widgets::modal(ctx, title, 460.0, |ui| {
         field(ui, "Name", &mut d.rule.name);
         match &mut d.rule.when {
             When::Reading { id, .. } => {
                 field(ui, "Sensor id", id);
-                field(ui, "Above", &mut d.above);
-                field(ui, "Below", &mut d.below);
+                let unit = unit(id, readings, fahrenheit);
+                let named =
+                    |word: &str| unit.map_or_else(|| word.to_owned(), |u| format!("{word}, {u}"));
+                field(ui, &named("Above"), &mut d.above);
+                field(ui, &named("Below"), &mut d.below);
                 field(ui, "For seconds", &mut d.seconds);
                 widgets::caption(ui, "An id ending in / matches every sensor below it.");
             }
@@ -377,4 +475,54 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         log(app, ui);
     });
     dialog(app, ui.ctx());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn over(id: &str, above: f64) -> When {
+        When::Reading {
+            id: id.into(),
+            above: Some(above),
+            below: None,
+            for_seconds: 30,
+        }
+    }
+
+    #[test]
+    fn rules_read_in_words_with_units() {
+        let text = |when: &When, f| describe(when, &[], &[], f);
+        let cpu = over("cpu/temp/", 95.0);
+        assert_eq!(
+            text(&cpu, false),
+            "Processor temperature above 95 °C for 30 s"
+        );
+        assert_eq!(
+            text(&cpu, true),
+            "Processor temperature above 203 °F for 30 s"
+        );
+        assert_eq!(
+            text(&over("volume/used/", 90.0), true),
+            "Volume use above 90 % for 30 s"
+        );
+        assert_eq!(
+            text(&over("my/own", 1.5), false),
+            "my/own above 1.5 for 30 s"
+        );
+    }
+
+    #[test]
+    fn a_rule_typed_in_fahrenheit_is_saved_as_before() {
+        for celsius in [65.0, 70.0, 95.0, 100.0, 72.5, -5.0] {
+            let rule = Rule {
+                name: "Hot".into(),
+                enabled: true,
+                when: over("disk/temp/", celsius),
+            };
+            let d = draft(rule.clone(), None, None, true);
+            assert_eq!(d.above, shown(celsius, true).to_string());
+            assert_eq!(d.finish(), Ok(rule), "{celsius}");
+        }
+    }
 }

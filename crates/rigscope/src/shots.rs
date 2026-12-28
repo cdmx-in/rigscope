@@ -295,6 +295,7 @@ shots! {
         a.latest.clear();
         a.rankings.clear();
         a.feed = Default::default();
+        a.feed.push(0.0, Vec::new());
     };
     "hardware-loading", true, |a, ctx| {
         a.page = Page::Hardware;
@@ -401,7 +402,8 @@ shots! {
     "alerts-dialog", true, |a, _| {
         a.page = Page::Alerts;
         if let Some(rule) = a.settings.alerts.rules.first().cloned() {
-            a.alerts.editing = Some(alerts::draft(rule, Some(0), None));
+            let fahrenheit = a.settings.fahrenheit;
+            a.alerts.editing = Some(alerts::draft(rule, Some(0), None, fahrenheit));
         }
     };
     "select-open", true, |a, ctx| {

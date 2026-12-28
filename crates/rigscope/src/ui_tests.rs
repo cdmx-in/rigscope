@@ -241,3 +241,73 @@ fn the_overview_says_why_a_drive_is_rated_as_it_is() {
     h.run_steps(4);
     dump(&mut h, "overview-drive-reason");
 }
+
+fn shot(h: &mut Harness<'_, App>, name: &str) {
+    let ctx = h.ctx.clone();
+    shots::apply(h.state_mut(), &ctx, shots::select(name, true)[0]);
+    h.run_steps(3);
+}
+
+#[test]
+fn nothing_is_called_missing_before_it_was_read() {
+    let mut h = app(true);
+    let missing = [
+        "No load sensor",
+        "No GPU sensor",
+        "No memory sensor",
+        "No drive health was read.",
+        "No volumes were read.",
+        "No benchmarks have been run on this PC.",
+    ];
+    shot(&mut h, "overview-loading");
+    for text in missing {
+        assert!(h.query_by_label(text).is_none(), "{text}");
+    }
+    shot(&mut h, "overview-empty");
+    for text in missing {
+        assert!(h.query_by_label(text).is_some(), "{text}");
+    }
+}
+
+#[test]
+fn a_warm_drive_is_marked_on_the_overview() {
+    let mut h = app(true);
+    let sections = std::sync::Arc::make_mut(&mut h.state_mut().sections);
+    let smart = sections.iter_mut().find(|s| s.id == "hardware/smart");
+    smart.expect("sample drives").rows[0][3] = "74 °C".into();
+    h.run_steps(3);
+    let warm = format!("{} 74 °C · 97 % life", egui_phosphor::regular::WARNING);
+    h.get_by_label(&warm);
+    h.get_by_label("36 °C");
+    h.get_by_label(&warm).scroll_to_me();
+    h.run_steps(4);
+    dump(&mut h, "overview-warm-drive");
+}
+
+#[test]
+fn a_rule_that_no_sensor_matches_says_so() {
+    let mut h = app(true);
+    let app = h.state_mut();
+    app.page = Page::Alerts;
+    app.feed.stats.retain(|id, _| !id.starts_with("cpu/temp/"));
+    app.settings.fahrenheit = true;
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("No sensor").count(), 1);
+    dump(&mut h, "alerts-no-sensor");
+}
+
+#[test]
+fn start_test_stays_in_view_at_the_smallest_size() {
+    let mut h = app(true);
+    let app = h.state_mut();
+    app.page = Page::Stability;
+    (app.stress.memory, app.stress.disk, app.stress.gpu) = (true, true, true);
+    app.feed.latest.clear();
+    h.run_steps(3);
+    let button = h.get_by_label("Start test").rect();
+    // Whole, above the page's bottom margin.
+    assert!(button.bottom() <= 588.0, "{button:?}");
+    // What the badges in the scrolled part say is repeated next to it.
+    h.get_by_label("Full load with no CPU or GPU temperature limit. Save your work first.");
+    dump(&mut h, "stability-everything");
+}

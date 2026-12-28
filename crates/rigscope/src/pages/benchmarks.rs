@@ -532,6 +532,8 @@ fn grid(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         let first = 80.0;
         let width = ((ui.available_width() - first - 16.0) / 4.0).floor();
+        // Too narrow for figure and unit on one line: the units are named once, below.
+        let bare = width < 100.0;
         let cell = |ui: &mut Ui| ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
         ui.horizontal(|ui| {
             ui.allocate_exact_size(vec2(first, 18.0), Sense::hover());
@@ -596,25 +598,20 @@ fn grid(app: &mut App, ui: &mut Ui) {
                     match result {
                         Some((v, u)) => {
                             let v = ui.painter().layout_no_wrap(v, theme::mono(14.0), p.text);
-                            let u = ui
-                                .painter()
-                                .layout_no_wrap(u, theme::body(CAPTION), p.muted);
-                            let (c, both) = (rect.center(), v.size().x + 4.0 + u.size().x);
-                            // A narrow cell puts the unit under the figure.
-                            let (at_v, at_u) = if both + 8.0 > rect.width() {
-                                (
-                                    pos2(c.x - v.size().x / 2.0, c.y - v.size().y + 2.0),
-                                    pos2(c.x - u.size().x / 2.0, c.y + 1.0),
-                                )
-                            } else {
-                                let left = c.x - both / 2.0;
-                                (
-                                    pos2(left, c.y - v.size().y / 2.0),
-                                    pos2(left + v.size().x + 4.0, c.y - u.size().y / 2.0 + 1.0),
-                                )
-                            };
-                            ui.painter().galley(at_v, v, p.text);
-                            ui.painter().galley(at_u, u, p.muted);
+                            let u = (!bare).then(|| {
+                                ui.painter()
+                                    .layout_no_wrap(u, theme::body(CAPTION), p.muted)
+                            });
+                            let unit_width = u.as_ref().map_or(0.0, |u| 4.0 + u.size().x);
+                            let c = rect.center();
+                            let left = c.x - (v.size().x + unit_width) / 2.0;
+                            let right = left + v.size().x;
+                            ui.painter()
+                                .galley(pos2(left, c.y - v.size().y / 2.0), v, p.text);
+                            if let Some(u) = u {
+                                let at = pos2(right + 4.0, c.y - u.size().y / 2.0 + 1.0);
+                                ui.painter().galley(at, u, p.muted);
+                            }
                         }
                         None => {
                             ui.painter().text(
@@ -632,6 +629,9 @@ fn grid(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+        }
+        if bare {
+            widgets::caption(ui, "Read, write and copy in GB/s, latency in ns.");
         }
     });
 }
