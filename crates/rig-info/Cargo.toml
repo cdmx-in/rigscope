@@ -1,7 +1,10 @@
 [package]
-name = "rig-info"
+name = "rigscope-info"
 version.workspace = true
 edition.workspace = true
+license = "Apache-2.0 AND LGPL-2.1-or-later"
+description = "Hardware and software inventory and live sensors for Rigscope."
+repository.workspace = true
 
 [dependencies]
 rig-core.workspace = true

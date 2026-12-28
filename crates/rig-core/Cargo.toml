@@ -1,7 +1,10 @@
 [package]
-name = "rig-core"
+name = "rigscope-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Types shared by the Rigscope crates: hardware snapshots, sensors and results."
+repository.workspace = true
 
 [dependencies]
 serde.workspace = true

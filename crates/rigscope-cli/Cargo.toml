@@ -2,6 +2,12 @@
 name = "rigscope-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Rigscope on the command line: reports, benchmarks, stress tests, fleet audit and monitoring."
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["hardware", "sensors", "benchmark", "stress-test", "system-info"]
+categories = ["hardware-support", "command-line-utilities"]
 
 [dependencies]
 rig-core.workspace = true

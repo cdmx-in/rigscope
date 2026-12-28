@@ -1,7 +1,10 @@
 [package]
-name = "rig-report"
+name = "rigscope-report"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Report export, comparison, fleet audit, ranking and alerts for Rigscope."
+repository.workspace = true
 
 [dependencies]
 rig-core.workspace = true
