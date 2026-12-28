@@ -2,7 +2,7 @@
 use crate::Command;
 use clap::Args;
 use rig_bench::{Bench, Options, ScanProgress, Stress, StressConfig};
-use rig_core::{BenchResult, Reading, ReadingKind, Section, Snapshot};
+use rig_core::{BenchResult, Reading, Section, Snapshot};
 use rig_report::*;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
@@ -298,20 +298,25 @@ fn bench(args: BenchArgs) -> Result<bool, String> {
                 .map_err(|e| eprintln!("Cannot compare with other machines: {}", clean(&e)))
                 .ok()
         });
+    let mut compared = false;
     let (results, failed) = run_benchmarks(&benches, &options, |r| {
         if args.json {
             return Ok(());
         }
         let ranking = rank(r, &sections, &[], others.as_ref(), &references);
+        compared |= ranking.place.is_some();
         print(&format!(
-            "{}: {:.2} {} ({}; {})\n  {}\n",
+            "{}: {:.2} {} ({}; {})\n",
             r.name,
             r.value,
             r.unit,
             clean(&r.device),
             clean(&r.detail),
-            ranking.summary
-        ))
+        ))?;
+        match ranking.place {
+            Some(_) => print(&format!("  {}\n", ranking.summary)),
+            None => Ok(()),
+        }
     })?;
     if results.is_empty() && !failed {
         return Err("nothing was run".into());
@@ -322,6 +327,9 @@ fn bench(args: BenchArgs) -> Result<bool, String> {
             serde_json::to_string_pretty(&results).map_err(|e| e.to_string())?
         ))?;
     }
+    if !args.json && !compared && !results.is_empty() {
+        eprintln!("{}", nothing_to_compare(args.share.is_some()));
+    }
     if let Some(dir) = &args.share {
         let snapshot = new_snapshot(sections, Vec::new(), results);
         let path = dir.join(file_name(&snapshot, "json"));
@@ -329,6 +337,14 @@ fn bench(args: BenchArgs) -> Result<bool, String> {
         eprintln!("Wrote {}", path.display());
     }
     Ok(failed)
+}
+
+fn nothing_to_compare(with_folder: bool) -> &'static str {
+    if with_folder {
+        "No other machine in the results folder has these results yet."
+    } else {
+        "Only this PC has been measured. --share DIR compares with your other machines."
+    }
 }
 
 fn show_rankings(
@@ -342,6 +358,7 @@ fn show_rankings(
     if s.results.is_empty() {
         eprintln!("No benchmark results in this snapshot.");
     }
+    let mut compared = false;
     for result in &s.results {
         let ranking = rank_for(
             &s.host,
@@ -351,11 +368,15 @@ fn show_rankings(
             others.as_ref(),
             &references,
         );
+        compared |= ranking.place.is_some();
+        let summary = match ranking.place {
+            Some(_) => format!(": {}", ranking.summary),
+            None => String::new(),
+        };
         print(&format!(
-            "{} ({}): {}\n",
+            "{} ({}){summary}\n",
             clean(&result.name),
             clean(&result.id),
-            ranking.summary
         ))?;
         for e in &ranking.entries {
             let value = match e.low {
@@ -372,14 +393,10 @@ fn show_rankings(
             print(&format!("{}\n", line.trim_end()))?;
         }
     }
+    if !compared && !s.results.is_empty() {
+        eprintln!("{}", nothing_to_compare(share.is_some()));
+    }
     Ok(false)
-}
-
-fn hottest(readings: &[Reading]) -> Option<&Reading> {
-    readings
-        .iter()
-        .filter(|r| r.kind == ReadingKind::Temperature)
-        .max_by(|a, b| a.value.total_cmp(&b.value))
 }
 
 fn stress(args: StressArgs) -> Result<bool, String> {
@@ -402,10 +419,22 @@ fn stress(args: StressArgs) -> Result<bool, String> {
     let cancel = cancel();
     let mut sensors = rig_info::Sensors::new();
     std::thread::sleep(Duration::from_millis(300));
-    let cpu = config.cpu || config.fpu || config.cache || config.memory_mib > 0;
-    for part in missing_temperatures(cpu, config.gpu, &sensors.read()) {
+    // The limit is for the parts under test only.
+    let load = Load {
+        cpu: config.cpu || config.fpu || config.cache || config.memory_mib > 0,
+        gpu: config.gpu,
+        disk: config.disk_dir.is_some(),
+    };
+    let first = sensors.read();
+    for part in missing_temperatures(load.cpu, load.gpu, &first) {
         eprintln!(
             "Warning: no {part} temperature sensor, so --max-temp cannot protect the {part}."
+        );
+    }
+    if load.cpu && cpu_temperature_is_acpi(&first) {
+        eprintln!(
+            "Note: no processor temperature sensor. --max-temp watches the ACPI zone for the CPU, \
+             which may not be the processor itself."
         );
     }
     if writes_disk {
@@ -424,7 +453,7 @@ fn stress(args: StressArgs) -> Result<bool, String> {
         }
         next += Duration::from_secs(1);
         let readings = sensors.read();
-        let hot = hottest(&readings);
+        let hot = watched_temperatures(load, &readings).max_by(|a, b| a.value.total_cmp(&b.value));
         if let Some(r) = hot.filter(|r| r.value >= args.max_temp && too_hot.is_none()) {
             too_hot = Some(format!("{} reached {:.0} °C", clean(&r.label), r.value));
             test.stop();
@@ -546,6 +575,21 @@ impl Log {
     }
 }
 
+fn report(config: &AlertConfig, alerts: Vec<Alert>) -> Result<(), String> {
+    for alert in alerts {
+        print(&format!(
+            "{} {}: {}\n",
+            local_time(alert.unix),
+            clean(&alert.rule),
+            clean(&alert.message)
+        ))?;
+        if let Err(e) = deliver(config, &alert) {
+            eprintln!("Alert not delivered: {}", clean(&e));
+        }
+    }
+    Ok(())
+}
+
 fn watch(args: WatchArgs) -> Result<bool, String> {
     let config: AlertConfig = match &args.rules {
         None => AlertConfig::default(),
@@ -564,6 +608,8 @@ fn watch(args: WatchArgs) -> Result<bool, String> {
     let mut log = None;
     let mut previous = None;
     let mut next_inventory = (args.inventory_minutes > 0).then(Instant::now);
+    // Reading the inventory takes seconds; sampling goes on meanwhile.
+    let mut inventory: Option<std::thread::JoinHandle<Snapshot>> = None;
     loop {
         let next = Instant::now() + Duration::from_secs(args.interval);
         let now = new_snapshot(Vec::new(), sensors.read(), Vec::new());
@@ -582,30 +628,32 @@ fn watch(args: WatchArgs) -> Result<bool, String> {
                 eprintln!("{}", clean(&e));
             }
         }
-        if next_inventory.is_some_and(|at| Instant::now() >= at) {
-            // ponytail: readings pause while the inventory is read; give it a thread if that matters.
-            let current = new_snapshot(rig_info::inventory(), Vec::new(), Vec::new());
-            alerts.extend(watcher.inventory(current.taken_unix, previous.as_ref(), &current));
-            previous = Some(current);
-            next_inventory =
-                Some(Instant::now() + Duration::from_secs(u64::from(args.inventory_minutes) * 60));
+        if inventory.is_none() && next_inventory.is_some_and(|at| Instant::now() >= at) {
+            inventory = Some(std::thread::spawn(|| {
+                new_snapshot(rig_info::inventory(), Vec::new(), Vec::new())
+            }));
         }
-        for alert in alerts {
-            print(&format!(
-                "{} {}: {}\n",
-                local_time(alert.unix),
-                clean(&alert.rule),
-                clean(&alert.message)
-            ))?;
-            if let Err(e) = deliver(&config, &alert) {
-                eprintln!("Alert not delivered: {}", clean(&e));
+        report(&config, std::mem::take(&mut alerts))?;
+        loop {
+            let done = over();
+            // On the way out, wait for an inventory still being read: its alerts count too.
+            if inventory.as_ref().is_some_and(|i| done || i.is_finished()) {
+                if let Some(Ok(current)) = inventory.take().map(|i| i.join()) {
+                    let found = watcher.inventory(current.taken_unix, previous.as_ref(), &current);
+                    report(&config, found)?;
+                    previous = Some(current);
+                }
+                next_inventory = Some(
+                    Instant::now() + Duration::from_secs(u64::from(args.inventory_minutes) * 60),
+                );
             }
-        }
-        while !over() && Instant::now() < next {
+            if done {
+                return Ok(false);
+            }
+            if Instant::now() >= next {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(100));
-        }
-        if over() {
-            return Ok(false);
         }
     }
 }

@@ -383,7 +383,10 @@ fn controls(app: &mut App, ui: &mut Ui) {
                 ui,
                 "gpu-max-temp",
                 &mut app.gpu.max_temp,
-                (false, true),
+                rig_report::Load {
+                    gpu: true,
+                    ..Default::default()
+                },
                 &app.feed.latest,
                 app.settings.fahrenheit,
             );

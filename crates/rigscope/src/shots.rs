@@ -203,6 +203,12 @@ fn stressing(app: &mut App, ctx: &Context, on: Page, outcome: &Outcome) {
         page: on,
         planned: Some(Duration::from_secs(900)),
         max_temp: Some(if on == Page::Gpu { 95.0 } else { 100.0 }),
+        load: rig_report::Load {
+            cpu: on != Page::Gpu,
+            gpu: on == Page::Gpu,
+            disk: false,
+        },
+        acpi: false,
         status: Some(status),
         samples: samples(seconds),
         ended: (!running).then_some(stress::Ended::Limit),

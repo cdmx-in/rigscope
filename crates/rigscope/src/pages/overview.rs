@@ -5,7 +5,6 @@ use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
 use eframe::egui::{self, vec2, RichText, Sense, Ui, WidgetText};
 use egui_phosphor::regular as icon;
-use rig_core::ReadingKind;
 use rig_report::Format;
 
 pub const FORMATS: [&str; 5] = ["HTML page", "CSV table", "JSON data", "XML", "Plain text"];
@@ -55,22 +54,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// The CPU temperature: the package sensor if there is one.
-fn cpu_temperature(app: &App) -> Option<&rig_core::Reading> {
-    app.feed.get("cpu/temp/package").or_else(|| {
-        app.feed
-            .latest
-            .iter()
-            .find(|r| r.kind == ReadingKind::Temperature && r.id.starts_with("cpu/temp/"))
-    })
-}
-
 fn tiles(app: &mut App, ui: &mut Ui) {
     let tiles = [
         ("CPU load", app.feed.get("cpu/load/total"), "No load sensor"),
         (
-            "CPU temperature",
-            cpu_temperature(app),
+            if rig_report::cpu_temperature_is_acpi(&app.feed.latest) {
+                "ACPI zone temperature"
+            } else {
+                "CPU temperature"
+            },
+            rig_report::cpu_temperature(&app.feed.latest),
             "No sensor. See System, Access.",
         ),
         ("GPU load", app.feed.get("gpu/load/0"), "No GPU sensor"),

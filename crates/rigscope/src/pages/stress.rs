@@ -10,6 +10,7 @@ use eframe::egui::{self, vec2, Frame, Id, Margin, Panel, RichText, Ui};
 use egui_phosphor::regular as icon;
 use rig_bench::{Stress, StressConfig, StressStatus};
 use rig_core::{Reading, ReadingKind};
+use rig_report::Load;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -42,6 +43,10 @@ pub struct Run {
     pub page: Page,
     pub planned: Option<Duration>,
     pub max_temp: Option<f64>,
+    /// What is under test: the temperature limit is for these parts.
+    pub load: Load,
+    /// The CPU figure comes from an ACPI zone.
+    pub acpi: bool,
     pub status: Option<StressStatus>,
     pub samples: VecDeque<Sample>,
     pub ended: Option<Ended>,
@@ -137,6 +142,12 @@ pub fn start(app: &mut App, config: StressConfig, page: Page, max_temp: Option<f
         page,
         planned,
         max_temp,
+        load: Load {
+            cpu: config.cpu || config.fpu || config.cache || config.memory_mib > 0,
+            gpu: config.gpu,
+            disk: config.disk_dir.is_some(),
+        },
+        acpi: false,
         status: None,
         samples: VecDeque::new(),
         ended: None,
@@ -248,7 +259,7 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
         temp: if gpu {
             hottest("gpu/temp/")
         } else {
-            hottest("cpu/temp/")
+            rig_report::cpu_temperature(readings).map(|r| r.value)
         },
         load: if gpu {
             card("load")
@@ -265,10 +276,10 @@ pub fn sample(app: &mut App, readings: &[Reading]) {
     if run.samples.len() > 3600 {
         run.samples.pop_front();
     }
+    run.acpi = rig_report::cpu_temperature_is_acpi(readings);
     let hot = run.max_temp.and_then(|limit| {
-        readings
-            .iter()
-            .filter(|r| r.kind == ReadingKind::Temperature && r.value >= limit)
+        rig_report::watched_temperatures(run.load, readings)
+            .filter(|r| r.value >= limit)
             .max_by(|a, b| a.value.total_cmp(&b.value))
     });
     if let Some(r) = hot {
@@ -289,16 +300,24 @@ pub fn temperature_limit(
     ui: &mut Ui,
     id: &str,
     limit: &mut f64,
-    (cpu, gpu): (bool, bool),
+    load: Load,
     readings: &[Reading],
     fahrenheit: bool,
 ) -> Option<f64> {
     let p = pal(ui);
-    let missing = rig_report::missing_temperatures(cpu, gpu, readings);
+    let missing = rig_report::missing_temperatures(load.cpu, load.gpu, readings);
     for part in &missing {
         widgets::badge(ui, Tone::Warn, &format!("{part} not protected"));
         let why = format!("No {part} temperature sensor. See System, Access.");
         widgets::caption(ui, why);
+    }
+    if load.cpu && rig_report::cpu_temperature_is_acpi(readings) {
+        widgets::badge(ui, Tone::Warn, "CPU watched by ACPI zone");
+        widgets::caption(
+            ui,
+            "No processor temperature sensor. The limit uses the ACPI zone, which may not be \
+             the processor. See System, Access.",
+        );
     }
     if !readings.iter().any(|r| r.kind == ReadingKind::Temperature) {
         if missing.is_empty() {
@@ -413,7 +432,11 @@ fn setup(app: &mut App, ui: &mut Ui) {
             ui,
             "stress-max-temp",
             &mut s.max_temp,
-            (s.cpu || s.fpu || s.cache || s.memory, s.gpu),
+            Load {
+                cpu: s.cpu || s.fpu || s.cache || s.memory,
+                gpu: s.gpu,
+                disk: s.disk,
+            },
             &app.feed.latest,
             fahrenheit,
         );
@@ -576,7 +599,11 @@ fn live(app: &mut App, ui: &mut Ui) {
             (status.errors > 0).then_some(Tone::Bad),
         ),
         (
-            "CPU temperature",
+            if run.acpi {
+                "ACPI zone"
+            } else {
+                "CPU temperature"
+            },
             temperature.map_or_else(
                 || "No sensor".into(),
                 |t| app::reading(ReadingKind::Temperature, t, fahrenheit),
