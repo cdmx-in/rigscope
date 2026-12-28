@@ -2,6 +2,13 @@
 name = "rigscope"
 version.workspace = true
 edition.workspace = true
+license = "Apache-2.0 AND OFL-1.1"
+description = "Hardware information, sensors, benchmarks, stress tests and drive health for Windows and Linux."
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["hardware", "sensors", "benchmark", "stress-test", "system-info"]
+categories = ["hardware-support", "gui"]
 
 [dependencies]
 rig-core.workspace = true

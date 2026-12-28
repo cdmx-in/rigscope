@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let start = Instant::now();
-    let sections = rig_info::inventory();
+    let sections = rigscope_info::inventory();
     let inventory = start.elapsed();
     for s in &sections {
         println!(
@@ -18,7 +18,7 @@ fn main() {
         }
     }
     let start = Instant::now();
-    let mut sensors = rig_info::Sensors::new();
+    let mut sensors = rigscope_info::Sensors::new();
     println!(
         "\ninventory {inventory:?}, Sensors::new {:?}",
         start.elapsed()

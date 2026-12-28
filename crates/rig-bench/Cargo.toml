@@ -1,7 +1,11 @@
 [package]
-name = "rig-bench"
+name = "rigscope-bench"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+description = "Benchmarks, stress tests and read-only drive surface scan for Rigscope."
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 rig-core.workspace = true

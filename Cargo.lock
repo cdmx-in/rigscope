@@ -3365,57 +3365,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rig-bench"
-version = "0.1.1"
-dependencies = [
- "aes",
- "bytemuck",
- "libc",
- "libm",
- "miniz_oxide 0.9.1",
- "pollster",
- "pulp",
- "rig-core",
- "sha3",
- "wgpu",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rig-core"
-version = "0.1.1"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "rig-info"
-version = "0.1.1"
-dependencies = [
- "libc",
- "nvml-wrapper",
- "pciid-parser",
- "raw-cpuid",
- "rig-core",
- "smbios-lib",
- "starship-battery",
- "sysinfo",
- "windows",
- "wmi",
-]
-
-[[package]]
-name = "rig-report"
-version = "0.1.1"
-dependencies = [
- "jiff",
- "libc",
- "rig-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "rigscope"
 version = "0.1.1"
 dependencies = [
@@ -3425,14 +3374,31 @@ dependencies = [
  "egui_kittest",
  "image",
  "rfd",
- "rig-bench",
- "rig-core",
- "rig-info",
- "rig-report",
+ "rigscope-bench",
+ "rigscope-core",
+ "rigscope-info",
+ "rigscope-report",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "rigscope-bench"
+version = "0.1.1"
+dependencies = [
+ "aes",
+ "bytemuck",
+ "libc",
+ "libm",
+ "miniz_oxide 0.9.1",
+ "pollster",
+ "pulp",
+ "rigscope-core",
+ "sha3",
+ "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3441,10 +3407,44 @@ version = "0.1.1"
 dependencies = [
  "clap",
  "ctrlc",
- "rig-bench",
- "rig-core",
- "rig-info",
- "rig-report",
+ "rigscope-bench",
+ "rigscope-core",
+ "rigscope-info",
+ "rigscope-report",
+ "serde_json",
+]
+
+[[package]]
+name = "rigscope-core"
+version = "0.1.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "rigscope-info"
+version = "0.1.1"
+dependencies = [
+ "libc",
+ "nvml-wrapper",
+ "pciid-parser",
+ "raw-cpuid",
+ "rigscope-core",
+ "smbios-lib",
+ "starship-battery",
+ "sysinfo",
+ "windows",
+ "wmi",
+]
+
+[[package]]
+name = "rigscope-report"
+version = "0.1.1"
+dependencies = [
+ "jiff",
+ "libc",
+ "rigscope-core",
+ "serde",
  "serde_json",
 ]
 
