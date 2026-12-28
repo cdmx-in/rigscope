@@ -1,3 +1,8 @@
 # No Visual C++ redistributable is needed on the target machine.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Tests and `cargo run` do not name GPU objects. The UI tests make many Vulkan instances at
+# once, and naming an object while another instance comes or goes can segfault in libvulkan.
+[env]
+WGPU_DEBUG = "0"
