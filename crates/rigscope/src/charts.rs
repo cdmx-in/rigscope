@@ -203,6 +203,7 @@ pub fn line_chart(ui: &mut Ui, c: &Chart, series: &[Series]) {
         if points.len() == 1 {
             painter.circle_filled(points[0], 2.0, s.color);
         }
+        under(&painter, &points, plot.bottom(), s.color);
         painter.line(points, Stroke::new(2.0, s.color));
     }
     let Some(pointer) = r
@@ -253,7 +254,7 @@ pub fn sparkline(ui: &Ui, rect: Rect, values: impl Iterator<Item = f64>, color: 
     let span = (max - min).max(max.abs().max(1.0) * 0.08);
     let mid = (max + min) / 2.0;
     let n = (values.len() - 1) as f32;
-    let points = values
+    let points: Vec<_> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
@@ -263,7 +264,28 @@ pub fn sparkline(ui: &Ui, rect: Rect, values: impl Iterator<Item = f64>, color: 
             )
         })
         .collect();
-    ui.painter().line(points, Stroke::new(1.5, color));
+    under(ui.painter(), &points, rect.bottom(), color);
+    ui.painter().line(points, Stroke::new(1.8, color));
+}
+
+/// The area under a trace, fading out downwards, and a soft glow along it.
+fn under(painter: &egui::Painter, points: &[egui::Pos2], floor: f32, color: Color32) {
+    let top = color.gamma_multiply(0.26);
+    let mut mesh = egui::Mesh::default();
+    for pair in points.windows(2) {
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pair[0], top);
+        mesh.colored_vertex(pair[1], top);
+        mesh.colored_vertex(pos2(pair[1].x, floor), Color32::TRANSPARENT);
+        mesh.colored_vertex(pos2(pair[0].x, floor), Color32::TRANSPARENT);
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.line(
+        points.to_vec(),
+        Stroke::new(5.0, color.gamma_multiply(0.18)),
+    );
 }
 
 fn outlined(source: Source) -> bool {

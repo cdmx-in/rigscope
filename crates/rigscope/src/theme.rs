@@ -21,6 +21,9 @@ pub struct Pal {
     pub warn: Color32,
     pub bad: Color32,
     pub series: [Color32; 6],
+    /// The empty part of gauges, bars and scrollbars.
+    pub track: Color32,
+    pub shadow: Color32,
 }
 
 const fn c(h: u32) -> Color32 {
@@ -28,42 +31,44 @@ const fn c(h: u32) -> Color32 {
 }
 
 pub const DARK: Pal = Pal {
-    nav: c(0x0A0E11),
-    bg: c(0x0E1317),
-    surface: c(0x141A1F),
-    raised: c(0x1B242B),
-    line: c(0x26313A),
-    text: c(0xE6ECEF),
-    muted: c(0x9AA8B1),
-    accent: c(0x38BDD6),
-    on_accent: c(0x07171B),
-    bar: c(0x5F707B),
-    good: c(0x4FBF7B),
-    warn: c(0xE5B03C),
-    bad: c(0xF0655F),
+    nav: c(0x151922),
+    bg: c(0x1A1F29),
+    surface: c(0x232936),
+    raised: c(0x303A4E),
+    line: c(0x3A4459),
+    text: c(0xEBEFF6),
+    muted: c(0xA8B3C6),
+    accent: c(0x5AB0FF),
+    on_accent: c(0x071A30),
+    bar: c(0x6B778C),
+    good: c(0x55C786),
+    warn: c(0xE8B544),
+    bad: c(0xF67A75),
     series: [
-        c(0x3987C9),
-        c(0xD9772F),
-        c(0x1FA98A),
-        c(0xC99412),
-        c(0xD65A93),
-        c(0x8F83EA),
+        c(0x4B9BE8),
+        c(0xE88A3C),
+        c(0x2FC0A0),
+        c(0xE0AC20),
+        c(0xE66BA2),
+        c(0x9F93F5),
     ],
+    track: c(0x2C3445),
+    shadow: Color32::from_black_alpha(90),
 };
 
 pub const LIGHT: Pal = Pal {
-    nav: c(0xE9EDEF),
-    bg: c(0xF4F6F7),
+    nav: c(0xFFFFFF),
+    bg: c(0xEEF2F9),
     surface: c(0xFFFFFF),
-    raised: c(0xE4E9EC),
-    line: c(0xD5DCE0),
-    text: c(0x14202A),
-    muted: c(0x55646E),
-    accent: c(0x0A7C93),
+    raised: c(0xE0EBFB),
+    line: c(0xD2DCEC),
+    text: c(0x182233),
+    muted: c(0x4F5C72),
+    accent: c(0x0A57A8),
     on_accent: c(0xFFFFFF),
-    bar: c(0x7F8E98),
+    bar: c(0x7F8CA0),
     good: c(0x1B7A43),
-    warn: c(0x8A5A00),
+    warn: c(0x865700),
     bad: c(0xC3352F),
     series: [
         c(0x2370B8),
@@ -73,6 +78,8 @@ pub const LIGHT: Pal = Pal {
         c(0xC94C85),
         c(0x6A54D6),
     ],
+    track: c(0xE3E9F4),
+    shadow: Color32::from_rgba_premultiplied(3, 5, 9, 28),
 };
 
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
@@ -154,8 +161,14 @@ fn style(s: &mut egui::Style, theme: Theme, p: &Pal) {
     sp.interact_size = egui::vec2(32.0, 20.0);
     sp.menu_margin = Margin::same(4);
     sp.tooltip_width = 360.0;
+    // Floating at one constant width: a solid bar would sit at the far edge of a wide table.
     sp.scroll = ScrollStyle {
-        floating_allocated_width: 8.0,
+        bar_width: 12.0,
+        floating_width: 12.0,
+        floating_allocated_width: 18.0,
+        handle_min_length: 48.0,
+        interact_background_opacity: 1.0,
+        interact_handle_opacity: 1.0,
         ..ScrollStyle::thin()
     };
 
@@ -174,7 +187,8 @@ fn style(s: &mut egui::Style, theme: Theme, p: &Pal) {
     v.window_stroke = line;
     v.window_corner_radius = CornerRadius::same(8);
     v.menu_corner_radius = CornerRadius::same(8);
-    v.extreme_bg_color = p.bg;
+    // The scrollbar's track.
+    v.extreme_bg_color = p.track;
     v.faint_bg_color = p.raised.gamma_multiply(0.45);
     v.selection.bg_fill = if dark {
         p.raised
@@ -207,19 +221,20 @@ fn style(s: &mut egui::Style, theme: Theme, p: &Pal) {
     v.widgets.noninteractive.bg_fill = p.surface;
     v.widgets.noninteractive.weak_bg_fill = p.surface;
     v.widgets.noninteractive.bg_stroke = line;
-    v.widgets.inactive.bg_fill = p.line;
+    // The scrollbar's handle at rest and under the pointer.
+    v.widgets.inactive.bg_fill = p.accent.lerp_to_gamma(p.track, 0.3);
     v.widgets.inactive.weak_bg_fill = p.raised;
     v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.bg_fill = p.raised;
+    v.widgets.hovered.bg_fill = p.accent;
     v.widgets.hovered.weak_bg_fill = p.raised;
     v.widgets.hovered.bg_stroke = line;
     v.widgets.active.bg_fill = p.accent;
     v.widgets.active.weak_bg_fill = p.raised;
     v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
-    v.table.header_fill = p.surface;
+    v.table.header_fill = p.raised;
     v.table.header_stroke = line;
     v.table.row_stroke = Stroke::new(1.0, p.line.gamma_multiply(0.55));
-    v.table.striped = false;
+    v.table.striped = true;
     v.table.resize_stroke = Some(Stroke::new(1.0, p.line.gamma_multiply(0.55)));
     v.table.hovered_row_fill = Some(p.raised.gamma_multiply(0.6));
     v.table.cell_margin = Margin::symmetric(8, 0);

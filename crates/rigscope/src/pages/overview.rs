@@ -1,6 +1,7 @@
 //! This PC at a glance.
 use crate::app::{self, App, Page};
 use crate::charts;
+use crate::decor;
 use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -40,6 +41,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
         refresh_failed(app, ui);
         tiles(app, ui);
+        if ui.available_width() >= 1250.0 {
+            ui.columns(3, |cols| {
+                for col in cols.iter_mut() {
+                    col.spacing_mut().item_spacing.y = 12.0;
+                }
+                computer(app, &mut cols[0]);
+                health(app, &mut cols[1]);
+                volumes(app, &mut cols[1]);
+                places(app, &mut cols[2]);
+            });
+            return;
+        }
         if ui.available_width() >= 720.0 {
             ui.columns(2, |cols| {
                 cols[0].spacing_mut().item_spacing.y = 12.0;
@@ -67,8 +80,15 @@ pub fn refresh_failed(app: &App, ui: &mut Ui) {
 }
 
 fn tiles(app: &mut App, ui: &mut Ui) {
+    // Title, reading, what to say without one, colour, and the gauge's scale.
     let tiles = [
-        ("CPU load", app.feed.get("cpu/load/total"), "No load sensor"),
+        (
+            "CPU load",
+            app.feed.get("cpu/load/total"),
+            "No load sensor",
+            decor::BLUE,
+            (0.0, 100.0),
+        ),
         (
             if rig_report::cpu_temperature_is_acpi(&app.feed.latest) {
                 "ACPI zone temperature"
@@ -77,23 +97,37 @@ fn tiles(app: &mut App, ui: &mut Ui) {
             },
             rig_report::cpu_temperature(&app.feed.latest),
             "No sensor. See System, Access.",
+            decor::RED,
+            (20.0, 100.0),
         ),
-        ("GPU load", app.feed.get("gpu/load/0"), "No GPU sensor"),
+        (
+            "GPU load",
+            app.feed.get("gpu/load/0"),
+            "No GPU sensor",
+            decor::PINK,
+            (0.0, 100.0),
+        ),
         (
             "Memory in use",
             app.feed.get("memory/load"),
             "No memory sensor",
+            decor::ORANGE,
+            (0.0, 100.0),
         ),
     ];
     let columns = if ui.available_width() >= 720.0 { 4 } else { 2 };
+    // The arcs run up as the page opens.
+    let since = decor::opened(ui.ctx(), Page::Overview);
+    let grow = decor::progress_since(ui.ctx(), since, 0.5);
     let mut open = false;
     for chunk in tiles.chunks(columns) {
         ui.columns(columns, |cols| {
-            for (ui, (title, reading, missing)) in cols.iter_mut().zip(chunk) {
+            for (ui, (title, reading, missing, hue, scale)) in cols.iter_mut().zip(chunk) {
                 let p = pal(ui);
+                let dark = ui.visuals().dark_mode;
                 widgets::card(ui, |ui| {
-                    ui.set_height(92.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_height(102.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     widgets::caption(ui, *title);
                     let Some(r) = reading else {
                         let missing = if app.feed.received {
@@ -110,27 +144,56 @@ fn tiles(app: &mut App, ui: &mut Ui) {
                         return;
                     };
                     let value = app::reading(r.kind, r.value, app.settings.fahrenheit);
-                    ui.label(RichText::new(value).font(theme::mono(30.0)));
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            format!("{title}: open Sensors"),
-                        )
-                    });
-                    if let Some(s) = app.feed.stats.get(&r.id) {
-                        let skip = s.history.len().saturating_sub(120);
-                        charts::sparkline(
+                    // Load is never a fault; heat is, so a hot part turns amber, then red.
+                    let hot = scale.0 > 0.0;
+                    let colors = if hot && r.value >= 95.0 {
+                        [p.bad, p.bad]
+                    } else if hot && r.value >= 85.0 {
+                        [p.warn, p.warn]
+                    } else {
+                        hue.arc(dark)
+                    };
+                    ui.horizontal(|ui| {
+                        let fraction = ((r.value - scale.0) / (scale.1 - scale.0)) as f32;
+                        let gauge = decor::gauge(
                             ui,
-                            rect.shrink2(vec2(0.0, 2.0)),
-                            s.history.iter().skip(skip).map(|h| h.1),
-                            p.accent,
+                            84.0,
+                            fraction * grow,
+                            colors,
+                            &format!("{title}: {value}"),
                         );
-                    }
-                    widgets::focus_ring(ui, &response, rect, 4);
-                    open |= response.on_hover_text("Open Sensors").clicked();
+                        ui.painter().text(
+                            gauge.rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            &value,
+                            theme::mono(if value.chars().count() > 5 {
+                                14.0
+                            } else {
+                                16.0
+                            }),
+                            p.text,
+                        );
+                        let (rect, response) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::click());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                format!("{title}: open Sensors"),
+                            )
+                        });
+                        if let Some(s) = app.feed.stats.get(&r.id) {
+                            let skip = s.history.len().saturating_sub(120);
+                            charts::sparkline(
+                                ui,
+                                rect.shrink2(vec2(0.0, 8.0)),
+                                s.history.iter().skip(skip).map(|h| h.1),
+                                hue.ink(dark),
+                            );
+                        }
+                        widgets::focus_ring(ui, &response, rect, 4);
+                        open |= response.on_hover_text("Open Sensors").clicked();
+                    });
                 });
             }
         });

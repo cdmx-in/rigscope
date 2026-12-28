@@ -1,5 +1,6 @@
 //! Our own controls. Each has rest, hover, pressed, disabled and a focus ring, works with the
 //! keyboard and names itself for screen readers. Pages use these, never bare egui widgets.
+use crate::decor;
 use crate::theme::{self, pal, Pal, BODY, CAPTION, SECTION};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Frame, Id, Margin, Rect, Response, RichText, Role, Sense,
@@ -126,8 +127,14 @@ pub fn button_if(
         } else {
             stroke
         };
-        ui.painter()
-            .rect(rect, 6.0, fill, stroke, StrokeKind::Inside);
+        if kind == Kind::Primary && blocked.is_none() {
+            let lift = if ui.visuals().dark_mode { 0.35 } else { 0.14 };
+            let end = mix(fill, Color32::WHITE, lift);
+            decor::gradient(ui.painter(), rect, 8.0, fill, end, 0.0);
+        } else {
+            ui.painter()
+                .rect(rect, 8.0, fill, stroke, StrokeKind::Inside);
+        }
         let mut x = rect.center().x - (text.size().x + gw) / 2.0;
         if let Some(g) = glyph {
             ui.painter()
@@ -249,7 +256,8 @@ pub fn segmented<T: Copy + PartialEq>(
         });
         let hover = ui.ctx().animate_bool(r.id, r.hovered());
         if selected {
-            ui.painter().rect_filled(seg, 4.0, p.raised);
+            ui.painter()
+                .rect_filled(seg, 4.0, p.accent.gamma_multiply(0.20));
             ui.painter().hline(
                 seg.x_range().shrink(8.0),
                 seg.bottom() - 1.0,
@@ -563,22 +571,42 @@ pub fn card_frame(p: &Pal) -> Frame {
     Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(8)
+        .corner_radius(12)
         .inner_margin(16)
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: p.shadow,
+        })
 }
 
 /// A card that fills the available width.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    card_frame(pal(ui))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+    let shown = card_frame(pal(ui)).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        add(ui)
+    });
+    accent_bar(ui, shown.response.rect);
+    shown.inner
+}
+
+/// A short bar of the page's colour on the top edge of a card.
+pub fn accent_bar(ui: &Ui, card: Rect) {
+    let [from, to] = decor::page_hue(ui).arc(ui.visuals().dark_mode);
+    let bar = Rect::from_min_size(pos2(card.left() + 16.0, card.top()), vec2(56.0, 3.0));
+    decor::gradient(ui.painter(), bar, 1.5, from, to, 0.0);
 }
 
 pub fn section_title(ui: &mut Ui, text: &str) -> Response {
-    ui.label(RichText::new(text).font(theme::semi(SECTION)))
+    ui.horizontal(|ui| {
+        if let Some((glyph, hue)) = decor::of_title(text) {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+            decor::tile(ui.painter(), rect, hue, glyph);
+        }
+        ui.label(RichText::new(text).font(theme::semi(SECTION)))
+    })
+    .inner
 }
 
 pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
@@ -632,7 +660,7 @@ pub fn banner(ui: &mut Ui, tone: Tone, text: &str) {
     let p = pal(ui);
     let color = tone.color(p);
     Frame::new()
-        .fill(color.gamma_multiply(0.10))
+        .fill(p.surface.lerp_to_gamma(color, 0.10))
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.55)))
         .corner_radius(8)
         .inner_margin(Margin::symmetric(16, 12))
@@ -647,7 +675,7 @@ pub fn banner(ui: &mut Ui, tone: Tone, text: &str) {
 
 pub fn progress(ui: &mut Ui, fraction: f32, tone: Tone, name: &str, width: f32) -> Response {
     let p = pal(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(width, 8.0), Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(vec2(width, 10.0), Sense::hover());
     r.widget_info(|| {
         WidgetInfo::labeled(
             Role::ProgressIndicator,
@@ -655,21 +683,19 @@ pub fn progress(ui: &mut Ui, fraction: f32, tone: Tone, name: &str, width: f32) 
             format!("{name}: {:.0}%", fraction * 100.0),
         )
     });
-    ui.painter().rect_filled(rect, 4.0, p.raised);
+    ui.painter().rect_filled(rect, 5.0, p.track);
     if fraction > 0.0 {
         let fill = Rect::from_min_size(
             rect.min,
             vec2(rect.width() * fraction.min(1.0), rect.height()),
         );
-        ui.painter().rect_filled(
-            fill,
-            4.0,
-            if tone == Tone::Info {
-                p.accent
-            } else {
-                tone.color(p)
-            },
-        );
+        // Information takes the page's colour; a warning keeps its own.
+        let [from, to] = if tone == Tone::Info {
+            decor::page_hue(ui).arc(ui.visuals().dark_mode)
+        } else {
+            [mix(tone.color(p), p.track, 0.25), tone.color(p)]
+        };
+        decor::gradient(ui.painter(), fill, 5.0, from, to, 0.0);
     }
     r
 }
@@ -780,8 +806,9 @@ pub fn definitions<'a>(
 ) {
     let p = pal(ui);
     ui.spacing_mut().item_spacing.y = 6.0;
-    for (name, value) in rows {
-        ui.horizontal_top(|ui| {
+    for (i, (name, value)) in rows.enumerate() {
+        let tint = ui.painter().add(egui::Shape::Noop);
+        let row = ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(label_width, 20.0),
                 egui::Layout::left_to_right(egui::Align::Min),
@@ -795,6 +822,11 @@ pub fn definitions<'a>(
                 ui.add(egui::Label::new(value).wrap().selectable(true));
             });
         });
+        if i % 2 == 0 {
+            let band = row.response.rect.expand2(vec2(6.0, 3.0));
+            let shape = egui::Shape::rect_filled(band, 4.0, p.raised.gamma_multiply(0.45));
+            ui.painter().set(tint, shape);
+        }
     }
 }
 
@@ -826,7 +858,7 @@ pub fn page_scroll(
     salt: impl std::hash::Hash + std::fmt::Debug,
     add: impl FnOnce(&mut Ui),
 ) {
-    const BAR: f32 = 12.0;
+    const BAR: f32 = 18.0;
     let mut rect = ui.available_rect_before_wrap();
     let width = rect.width();
     rect.max.x += BAR;
@@ -834,7 +866,6 @@ pub fn page_scroll(
     let mut clip = outer.clip_rect();
     clip.max.x += BAR;
     outer.set_clip_rect(clip);
-    outer.spacing_mut().scroll.floating_allocated_width = 0.0;
     egui::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink(false)

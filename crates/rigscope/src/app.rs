@@ -1,4 +1,5 @@
 //! App state, navigation, header, routing, background work and the close confirmation.
+use crate::decor;
 use crate::jobs::{Job, JobState};
 use crate::pages::{
     alerts, benchmarks, compare, drives, fleet, gpu, inventory, monitor, overview, sensors,
@@ -9,8 +10,8 @@ use crate::theme::{self, pal, CAPTION, TITLE};
 use crate::widgets::{self, Kind, Tone};
 use crate::{demo, platform, shots};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Frame, Key, Layout, Margin, Modifiers, Panel, Rect, RichText,
-    Role, Sense, Stroke, Ui, ViewportCommand, WidgetInfo,
+    self, pos2, vec2, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, Panel, Rect,
+    RichText, Role, Sense, Stroke, Ui, Vec2, ViewportCommand, WidgetInfo,
 };
 use egui_phosphor::regular as icon;
 use rig_core::{BenchResult, ReadingKind, Section, Snapshot};
@@ -608,7 +609,7 @@ impl App {
         let narrow = ui.ctx().content_rect().width() < 900.0;
         let p = pal(ui);
         Panel::left("nav")
-            .exact_size(if narrow { 56.0 } else { 208.0 })
+            .exact_size(if narrow { 56.0 } else { 216.0 })
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -617,27 +618,39 @@ impl App {
                     .inner_margin(Margin::symmetric(8, 10)),
             )
             .show(ui, |ui| self.sidebar(ui, narrow));
+        let hue = decor::of_page(self.page);
+        decor::set_page_hue(ui.ctx(), hue);
         let margin = if narrow { 16 } else { 24 };
+        // Colour behind the cards; the pages that judge a picture stay plain.
+        let plain = matches!(self.page, Page::Gpu | Page::Monitor);
+        let (area, dark) = (ui.available_rect_before_wrap(), ui.visuals().dark_mode);
+        decor::backdrop(ui.painter(), area, hue, dark, plain);
+        let since = decor::opened(ui.ctx(), self.page);
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
+            .frame(Frame::new().inner_margin(Margin {
                 left: margin,
                 right: margin,
                 top: 14,
                 bottom: 12,
             }))
-            .show(ui, |ui| match self.page {
-                Page::Overview => overview::show(self, ui),
-                Page::Hardware | Page::Software | Page::System => inventory::show(self, ui),
-                Page::Sensors => sensors::show(self, ui),
-                Page::Benchmarks => benchmarks::show(self, ui),
-                Page::Gpu => gpu::show(self, ui),
-                Page::Stability => stress::show(self, ui),
-                Page::Drives => drives::show(self, ui),
-                Page::Monitor => monitor::show(self, ui),
-                Page::Compare => compare::show(self, ui),
-                Page::Audit => fleet::show(self, ui),
-                Page::Alerts => alerts::show(self, ui),
-                Page::Settings => settings::show(self, ui),
+            .show(ui, |ui| {
+                // A new page fades in.
+                let shown = decor::progress_since(ui.ctx(), since, 0.2);
+                ui.multiply_opacity(0.35 + 0.65 * shown);
+                match self.page {
+                    Page::Overview => overview::show(self, ui),
+                    Page::Hardware | Page::Software | Page::System => inventory::show(self, ui),
+                    Page::Sensors => sensors::show(self, ui),
+                    Page::Benchmarks => benchmarks::show(self, ui),
+                    Page::Gpu => gpu::show(self, ui),
+                    Page::Stability => stress::show(self, ui),
+                    Page::Drives => drives::show(self, ui),
+                    Page::Monitor => monitor::show(self, ui),
+                    Page::Compare => compare::show(self, ui),
+                    Page::Audit => fleet::show(self, ui),
+                    Page::Alerts => alerts::show(self, ui),
+                    Page::Settings => settings::show(self, ui),
+                }
             });
         sensors::popout(self, ui.ctx());
         self.close_dialog(ui.ctx());
@@ -696,8 +709,8 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut Ui, narrow: bool) {
         let p = pal(ui);
-        let short = ui.ctx().content_rect().height() < 660.0;
-        let item = if short { 28.0 } else { 31.0 };
+        let short = ui.ctx().content_rect().height() < 690.0;
+        let item = if short { 30.0 } else { 34.0 };
         ui.spacing_mut().item_spacing = vec2(0.0, if short { 1.0 } else { 2.0 });
         let (brand, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let mark = Rect::from_center_size(
@@ -710,9 +723,27 @@ impl App {
                 pos2(mark.right() + 10.0, brand.center().y),
                 Align2::LEFT_CENTER,
                 "Rigscope",
-                theme::semi(18.0),
+                theme::semi(19.0),
                 p.text,
             );
+            let dark = ui.visuals().dark_mode;
+            let (glyph, name, other) = if dark {
+                (icon::SUN, "Switch to light mode", ThemeChoice::Light)
+            } else {
+                (icon::MOON, "Switch to dark mode", ThemeChoice::Dark)
+            };
+            let at = Rect::from_center_size(
+                pos2(brand.right() - 16.0, brand.center().y),
+                Vec2::splat(28.0),
+            );
+            if ui
+                .place(at, |ui: &mut Ui| widgets::icon_button(ui, glyph, name))
+                .clicked()
+            {
+                self.settings.theme = other;
+                self.theme_override = None;
+                self.apply_theme();
+            }
         }
         egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -810,36 +841,35 @@ impl App {
             WidgetInfo::selected(Role::Button, true, selected, name)
         });
         let hover = ui.ctx().animate_bool(r.id, r.hovered());
+        let hue = decor::of_page(page);
+        let dark = ui.visuals().dark_mode;
         if selected {
-            ui.painter().rect_filled(rect, 6.0, p.raised);
+            let strength = if dark { 0.45 } else { 0.24 };
+            let from = p.nav.lerp_to_gamma(hue.mid, strength);
+            let to = p.nav.lerp_to_gamma(hue.mid, strength * 0.25);
+            decor::gradient(ui.painter(), rect, 8.0, from, to, 0.0);
             let marker =
-                Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(3.0, 16.0));
-            ui.painter().rect_filled(marker, 2.0, p.accent);
+                Rect::from_min_size(pos2(rect.left(), rect.center().y - 10.0), vec2(4.0, 20.0));
+            ui.painter().rect_filled(marker, 2.0, hue.ink(dark));
         } else if hover > 0.0 {
             ui.painter()
-                .rect_filled(rect, 6.0, p.raised.gamma_multiply(hover * 0.7));
+                .rect_filled(rect, 8.0, p.raised.gamma_multiply(hover * 0.8));
         }
-        let color = if selected { p.accent } else { p.muted };
         let x = if narrow {
             rect.center().x
         } else {
-            rect.left() + 20.0
+            rect.left() + 22.0
         };
-        ui.painter().text(
-            pos2(x, rect.center().y),
-            Align2::CENTER_CENTER,
-            page.icon(),
-            theme::body(17.0),
-            color,
-        );
+        let tile = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(height - 8.0));
+        decor::tile(ui.painter(), tile, hue, page.icon());
         if !narrow {
             let font = if selected {
-                theme::semi(14.5)
+                theme::semi(15.0)
             } else {
-                theme::body(14.5)
+                theme::body(15.0)
             };
             ui.painter().text(
-                pos2(rect.left() + 38.0, rect.center().y),
+                pos2(rect.left() + 44.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 page.title(),
                 font,
@@ -888,12 +918,23 @@ impl App {
                 if self.demo {
                     widgets::pill(ui, "Demo data");
                 }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(
-                        egui::Label::new(RichText::new(title).font(theme::semi(TITLE))).truncate(),
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                    decor::tile(
+                        ui.painter(),
+                        rect,
+                        decor::of_page(self.page),
+                        self.page.icon(),
                     );
-                    ui.add(egui::Label::new(RichText::new(context).color(p.muted)).truncate());
+                    ui.add_space(4.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(
+                            egui::Label::new(RichText::new(title).font(theme::semi(TITLE)))
+                                .truncate(),
+                        );
+                        ui.add(egui::Label::new(RichText::new(context).color(p.muted)).truncate());
+                    });
                 });
             },
         );
@@ -932,7 +973,7 @@ impl App {
         };
         ui.add_space(6.0);
         let strip = Frame::new()
-            .fill(p.accent.gamma_multiply(0.10))
+            .fill(p.surface.lerp_to_gamma(p.accent, 0.10))
             .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.55)))
             .corner_radius(8)
             .inner_margin(Margin {
@@ -1160,13 +1201,13 @@ impl eframe::App for App {
 
 /// The app mark: a scope screen with one trace.
 pub fn logo(ui: &Ui, rect: Rect) {
-    let p = pal(ui);
-    ui.painter().rect(
+    decor::gradient(
+        ui.painter(),
         rect,
         6.0,
-        p.surface,
-        Stroke::new(1.0, p.line),
-        egui::StrokeKind::Inside,
+        decor::BLUE.mid,
+        decor::VIOLET.deep,
+        45.0,
     );
     let at = |x: f32, y: f32| {
         pos2(
@@ -1182,7 +1223,7 @@ pub fn logo(ui: &Ui, rect: Rect) {
         at(0.7, 0.5),
         at(0.86, 0.5),
     ];
-    ui.painter().line(trace, Stroke::new(1.6, p.accent));
+    ui.painter().line(trace, Stroke::new(1.8, Color32::WHITE));
 }
 
 pub fn field_of<'a>(section: Option<&'a Section>, name: &str) -> &'a str {

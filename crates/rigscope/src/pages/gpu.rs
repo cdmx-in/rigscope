@@ -643,7 +643,6 @@ fn results(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let p = pal(ui);
     if app.gpu.adapters.is_none() && app.gpu.job.is_none() && !app.demo {
         app.gpu.job = Some(Job::spawn(&app.ctx, |send, _| {
             send(rig_bench::gpu_adapters())
@@ -695,7 +694,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }))
         .show(ui, |ui| setup(app, ui));
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
             widgets::page_scroll(ui, "gpu-live", |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;

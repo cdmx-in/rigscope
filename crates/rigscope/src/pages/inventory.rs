@@ -1,5 +1,6 @@
 //! Hardware, Software and System: a section list by id prefix, a table on the right.
 use crate::app::{App, Page};
+use crate::decor;
 use crate::pages::overview;
 use crate::table;
 use crate::theme::{self, pal, BODY, CAPTION};
@@ -37,7 +38,6 @@ fn current<'a>(list: &[&'a Section], chosen: Option<&String>, filter: &str) -> O
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
-    let p = pal(ui);
     let viewing = app.viewing.clone();
     let own = app.sections.clone();
     let sections: &[Section] = viewing
@@ -169,7 +169,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     let Some(section) = shown else { return };
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(p.bg))
+        .frame(Frame::NONE)
         .show(ui, |ui| {
             widgets::section_title(ui, &section.title);
             if section.columns == ["Field", "Value"] {
@@ -215,15 +215,20 @@ pub fn side_item(
     faded: bool,
 ) -> egui::Response {
     let p = pal(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, title));
     let hover = ui.ctx().animate_bool(r.id, r.hovered());
+    let (glyph, hue) = decor::of_title(title).unwrap_or((icon::LIST, decor::SLATE));
+    let dark = ui.visuals().dark_mode;
     if selected {
-        ui.painter().rect_filled(rect, 6.0, p.raised);
+        let strength = if dark { 0.45 } else { 0.24 };
+        let from = p.bg.lerp_to_gamma(hue.mid, strength);
+        let to = p.bg.lerp_to_gamma(hue.mid, strength * 0.25);
+        decor::gradient(ui.painter(), rect, 8.0, from, to, 0.0);
         ui.painter().rect_filled(
-            egui::Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(3.0, 16.0)),
+            egui::Rect::from_min_size(pos2(rect.left(), rect.center().y - 10.0), vec2(4.0, 20.0)),
             2.0,
-            p.accent,
+            hue.ink(dark),
         );
     } else if hover > 0.0 {
         ui.painter()
@@ -236,7 +241,12 @@ pub fn side_item(
     } else {
         p.muted
     };
-    let mut room = rect.width() - 20.0;
+    let tile = egui::Rect::from_center_size(
+        pos2(rect.left() + 20.0, rect.center().y),
+        egui::Vec2::splat(22.0),
+    );
+    decor::tile(ui.painter(), tile, hue, glyph);
+    let mut room = rect.width() - 46.0;
     if let Some(n) = count {
         let g = ui.painter().layout_no_wrap(
             crate::app::thousands(n as f64, 0),
@@ -261,7 +271,7 @@ pub fn side_item(
     let g = widgets::elided(ui, title, font, color, room);
     let cut = g.elided;
     ui.painter().galley(
-        pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0),
+        pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0),
         g,
         color,
     );
