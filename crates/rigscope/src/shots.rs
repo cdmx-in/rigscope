@@ -119,6 +119,8 @@ pub fn apply(app: &mut App, ctx: &Context, shot: &Shot) {
     }
     // Fading popups and switches must not be caught half way.
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    // The monitor patterns go full screen and every later picture would stay that size.
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
     (shot.setup)(app, ctx);
 }
 
@@ -145,6 +147,7 @@ fn bench(app: &mut App, id: &str) {
 }
 
 fn benchmarking(app: &mut App, ctx: &Context) {
+    app.page = Page::Benchmarks;
     app.bench.queue = app.benches.iter().map(|b| b.id.to_owned()).collect();
     app.bench.done = 12;
     app.bench.current = app.bench.queue.get(12).cloned();
