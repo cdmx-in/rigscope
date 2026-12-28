@@ -23,7 +23,9 @@ jobs:
       - run: cargo build --release --locked
       - name: Package
         run: |
-          name="rigscope-$GITHUB_REF_NAME-$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-x86_64"
+          # No version in the file name, so the README's links to the latest release keep working.
+          file="rigscope-$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-x86_64"
+          name="rigscope-$GITHUB_REF_NAME-${file#rigscope-}"
           mkdir -p "dist/$name"
           cp README.md "dist/$name/"
           cp LICENSE "dist/$name/"
@@ -33,10 +35,10 @@ jobs:
           cp crates/rig-info/assets/pawnio/COPYING "dist/$name/PAWNIO-MODULES-LICENSE.txt"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/rigscope.exe target/release/rigscope-cli.exe "dist/$name/"
-            (cd dist && 7z a "$name.zip" "$name")
+            (cd dist && 7z a "$file.zip" "$name")
           else
             cp target/release/rigscope target/release/rigscope-cli "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            tar -C dist -czf "dist/$file.tar.gz" "$name"
           fi
       - uses: actions/upload-artifact@v7
         with:
