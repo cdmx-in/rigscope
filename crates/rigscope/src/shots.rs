@@ -62,7 +62,13 @@ fn wrong_size(got: [usize; 2], size: [f32; 2], pixels_per_point: f32) -> Option<
     let ok = (0..2).all(|i| got[i].abs_diff(want[i]) <= 1);
     (!ok).then(|| {
         let ([w, h], [x, y]) = (got, want);
-        format!("not saved, the window was {w}x{h} pixels and {x}x{y} was asked for")
+        // The window manager does not let a window be larger than the screen has room for.
+        let hint = if w < x || h < y {
+            ": the screen may be too small, try a smaller --size"
+        } else {
+            ""
+        };
+        format!("not saved, the window was {w}x{h} pixels and {x}x{y} was asked for{hint}")
     })
 }
 
@@ -455,6 +461,9 @@ mod tests {
         assert_eq!(wrong_size([900, 600], [900.0, 600.0], 1.0), None);
         assert_eq!(wrong_size([1126, 750], [900.0, 600.0], 1.25), None);
         let why = wrong_size([1920, 1080], [900.0, 600.0], 1.0).unwrap();
+        assert!(!why.contains("--size"), "{why}");
+        let small = wrong_size([1290, 704], [1200.0, 720.0], 1.0).unwrap();
+        assert!(small.ends_with("try a smaller --size"), "{small}");
         assert!(
             why.contains("1920x1080") && why.contains("900x600"),
             "{why}"
