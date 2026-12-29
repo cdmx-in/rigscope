@@ -164,7 +164,11 @@ impl Gpu {
             required_limits: adapter.limits(),
             ..Default::default()
         }))
-        .map_err(|e| format!("cannot open {}: {e}", info.name))?;
+        .map_err(|e| {
+            // The kept list may be stale, for example after a driver update.
+            forget_adapters();
+            format!("cannot open {}: {e}", info.name)
+        })?;
         let failure = Arc::new(Mutex::new(None));
         let lost = Arc::new(AtomicBool::new(false));
         let slot = failure.clone();
@@ -808,16 +812,24 @@ pub(crate) fn check_stress(config: &StressConfig) -> Result<(), String> {
     }
     let kind = all[config.gpu_adapter.unwrap_or(0)].get_info().device_type;
     if config.vram_mib > 0 && kind == wgpu::DeviceType::IntegratedGpu {
-        shared_memory_fits((config.vram_mib as u64) << 20, crate::sys::free_memory())?;
+        shared_memory_fits(
+            config.vram_mib,
+            config.memory_mib,
+            crate::sys::free_memory(),
+        )?;
     }
     scenes::shader(config.gpu_scene.as_deref().unwrap_or("render-fur")).map(|_| ())
 }
 
 /// An integrated GPU takes its video memory out of system memory, and its driver hands out
 /// far more than is free: the same rule as the memory test, or the PC stalls instead of the
-/// allocation failing.
-fn shared_memory_fits(wanted: u64, free: u64) -> Result<(), String> {
+/// allocation failing. A memory test beside it counts too: its buffer is not touched yet at
+/// this point, so it still shows as free.
+fn shared_memory_fits(vram_mib: usize, memory_mib: usize, free: u64) -> Result<(), String> {
     const SPARE: u64 = 512 << 20;
+    let wanted = (vram_mib as u64)
+        .saturating_add(memory_mib as u64)
+        .saturating_mul(1 << 20);
     if wanted.saturating_add(SPARE) > free {
         return Err(format!(
             "an integrated GPU uses system memory as video memory: the test needs {} MiB and 512 MiB to spare, {} MiB are free",
@@ -1518,10 +1530,13 @@ mod tests {
     #[test]
     fn integrated_video_memory_must_fit_in_free_memory() {
         let gib = 1u64 << 30;
-        assert!(shared_memory_fits(gib, 2 * gib).is_ok());
-        assert!(shared_memory_fits(gib, gib + (512 << 20)).is_ok());
-        let refused = shared_memory_fits(8 * gib, 4 * gib).unwrap_err();
+        assert!(shared_memory_fits(1024, 0, 2 * gib).is_ok());
+        assert!(shared_memory_fits(1024, 0, gib + (512 << 20)).is_ok());
+        let refused = shared_memory_fits(8192, 0, 4 * gib).unwrap_err();
         assert!(refused.contains("needs 8192 MiB") && refused.contains("4096 MiB are free"));
+        // Each fits alone; with the memory test running too they do not.
+        assert!(shared_memory_fits(8000, 0, 12 * gib).is_ok());
+        assert!(shared_memory_fits(8000, 8000, 12 * gib).is_err());
     }
 
     #[test]
