@@ -33,7 +33,13 @@ fn key(p: &sysinfo::PCI) -> (u32, u32, u32, u32) {
 /// NVML plus, for each entry of `gpus`, its NVML device index.
 fn nvml(gpus: &[Gpu]) -> (Option<Nvml>, Vec<Option<u32>>) {
     let mut index = vec![None; gpus.len()];
-    let lib = Nvml::init().ok();
+    // Without an NVIDIA GPU there is nothing to ask, and starting NVML makes the kernel look
+    // for the driver's module again each time (under Secure Boot: a rejected load per try).
+    let lib = gpus
+        .iter()
+        .any(os::nvidia)
+        .then(Nvml::init)
+        .and_then(Result::ok);
     if let Some(lib) = &lib {
         for i in 0..lib.device_count().unwrap_or(0) {
             let Ok(info) = lib.device_by_index(i).and_then(|d| d.pci_info()) else {
@@ -234,6 +240,11 @@ mod os {
         PathBuf::from("/sys/bus/pci/devices").join(g.address())
     }
 
+    /// NVIDIA's, or a device whose vendor cannot be read.
+    pub fn nvidia(g: &Gpu) -> bool {
+        matches!(hex(sysfs(g).join("vendor")) as u16, 0x10de | 0)
+    }
+
     pub fn describe(gpus: &mut [Gpu]) {
         let kernel = read("/proc/sys/kernel/osrelease");
         for g in gpus {
@@ -363,6 +374,11 @@ mod os {
     use rig_core::{Reading, ReadingKind};
     use std::ffi::c_void;
     use windows::Wdk::Graphics::Direct3D::*;
+
+    /// Windows loads no driver for the question, so NVML is always worth asking.
+    pub fn nvidia(_: &Gpu) -> bool {
+        true
+    }
 
     pub fn describe(gpus: &mut Vec<Gpu>) {
         let controllers = query("root\\cimv2", "SELECT Name, DriverVersion, PNPDeviceID, AdapterCompatibility FROM Win32_VideoController")
@@ -567,6 +583,9 @@ mod os {
     use super::Gpu;
     use rig_core::Reading;
 
+    pub fn nvidia(_: &Gpu) -> bool {
+        true
+    }
     pub fn describe(_: &mut Vec<Gpu>) {}
     pub struct Sensors;
     impl Sensors {

@@ -54,40 +54,58 @@ fn software_allowed() -> bool {
     std::env::var_os("RIGSCOPE_SOFTWARE_GPU").is_some_and(|v| v == "1")
 }
 
+/// What the driver listed, kept with its instance for the whole run. Every new instance makes
+/// the Vulkan loader load and question each installed driver again, which a benchmark run
+/// used to do once per test (seen: 194 kernel module requests for the 12 GPU benchmarks on a
+/// PC with an NVIDIA driver and no NVIDIA card).
+static LISTED: Mutex<Option<Vec<wgpu::Adapter>>> = Mutex::new(None);
+
+/// After a lost device or a driver crash the list may be stale: ask again next time.
+fn forget_adapters() {
+    *lock(&LISTED) = None;
+}
+
 /// Usable adapters, fastest kind first. A driver that panics counts as no GPU.
 fn enumerate() -> Vec<wgpu::Adapter> {
-    catch_unwind(|| {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: BACKENDS,
-            // No object labels: the Vulkan loader can segfault naming one while another
-            // instance comes or goes. Only debug builds ask for them (seen in CI tests).
-            flags: wgpu::InstanceFlags::from_build_config().difference(wgpu::InstanceFlags::DEBUG),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let mut all = pollster::block_on(instance.enumerate_adapters(BACKENDS));
-        let vulkan: Vec<(u32, u32)> = all
-            .iter()
-            .map(|a| a.get_info())
-            .filter(|i| i.backend == wgpu::Backend::Vulkan)
-            .map(|i| (i.vendor, i.device))
-            .collect();
-        all.retain(|a| {
-            let i = a.get_info();
-            // DX12 here means the old FXC shader compiler: only use it when there is no Vulkan driver.
-            let duplicate =
-                i.backend == wgpu::Backend::Dx12 && vulkan.contains(&(i.vendor, i.device));
-            !duplicate && (i.device_type != wgpu::DeviceType::Cpu || software_allowed())
-        });
-        all.sort_by_key(|a| match a.get_info().device_type {
-            wgpu::DeviceType::DiscreteGpu => 0,
-            wgpu::DeviceType::IntegratedGpu => 1,
-            wgpu::DeviceType::VirtualGpu => 2,
-            wgpu::DeviceType::Other => 3,
-            wgpu::DeviceType::Cpu => 4,
-        });
-        all
-    })
-    .unwrap_or_default()
+    let mut listed = lock(&LISTED);
+    if listed.is_none() {
+        *listed = catch_unwind(|| {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: BACKENDS,
+                // No object labels: the Vulkan loader can segfault naming one while another
+                // instance comes or goes. Only debug builds ask for them (seen in CI tests).
+                flags: wgpu::InstanceFlags::from_build_config()
+                    .difference(wgpu::InstanceFlags::DEBUG),
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            pollster::block_on(instance.enumerate_adapters(BACKENDS))
+        })
+        .ok()
+        // Nothing found is not kept: a driver may appear later.
+        .filter(|all| !all.is_empty());
+    }
+    let mut all = listed.clone().unwrap_or_default();
+    drop(listed);
+    let vulkan: Vec<(u32, u32)> = all
+        .iter()
+        .map(|a| a.get_info())
+        .filter(|i| i.backend == wgpu::Backend::Vulkan)
+        .map(|i| (i.vendor, i.device))
+        .collect();
+    all.retain(|a| {
+        let i = a.get_info();
+        // DX12 here means the old FXC shader compiler: only use it when there is no Vulkan driver.
+        let duplicate = i.backend == wgpu::Backend::Dx12 && vulkan.contains(&(i.vendor, i.device));
+        !duplicate && (i.device_type != wgpu::DeviceType::Cpu || software_allowed())
+    });
+    all.sort_by_key(|a| match a.get_info().device_type {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::VirtualGpu => 2,
+        wgpu::DeviceType::Other => 3,
+        wgpu::DeviceType::Cpu => 4,
+    });
+    all
 }
 
 pub(crate) fn adapters() -> Vec<String> {
@@ -758,7 +776,10 @@ pub(crate) fn run(id: &str, options: &Options, cancel: &AtomicBool) -> Result<Be
             MEMORY_BYTES,
         )
     }))
-    .unwrap_or_else(|p| Err(format!("GPU driver crashed: {}", panic_text(&*p))))
+    .unwrap_or_else(|p| {
+        forget_adapters();
+        Err(format!("GPU driver crashed: {}", panic_text(&*p)))
+    })
 }
 
 /// How the GPU stress worker reports into the shared status.
@@ -777,14 +798,34 @@ pub(crate) trait Report: Sync {
 
 /// Quick check before anything starts, so a missing GPU is an error and never a silent pass.
 pub(crate) fn check_stress(config: &StressConfig) -> Result<(), String> {
-    let found = enumerate().len();
+    let all = enumerate();
+    let found = all.len();
     if found == 0 {
         return Err("no usable GPU found".into());
     }
     if let Some(index) = config.gpu_adapter.filter(|&i| i >= found) {
         return Err(format!("GPU adapter {index} not found, there are {found}"));
     }
+    let kind = all[config.gpu_adapter.unwrap_or(0)].get_info().device_type;
+    if config.vram_mib > 0 && kind == wgpu::DeviceType::IntegratedGpu {
+        shared_memory_fits((config.vram_mib as u64) << 20, crate::sys::free_memory())?;
+    }
     scenes::shader(config.gpu_scene.as_deref().unwrap_or("render-fur")).map(|_| ())
+}
+
+/// An integrated GPU takes its video memory out of system memory, and its driver hands out
+/// far more than is free: the same rule as the memory test, or the PC stalls instead of the
+/// allocation failing.
+fn shared_memory_fits(wanted: u64, free: u64) -> Result<(), String> {
+    const SPARE: u64 = 512 << 20;
+    if wanted.saturating_add(SPARE) > free {
+        return Err(format!(
+            "an integrated GPU uses system memory as video memory: the test needs {} MiB and 512 MiB to spare, {} MiB are free",
+            wanted >> 20,
+            free >> 20
+        ));
+    }
+    Ok(())
 }
 
 /// Timings that the tests shorten.
@@ -820,12 +861,18 @@ fn stress_with(config: &StressConfig, stop: &AtomicBool, report: &dyn Report, tu
     }));
     match outcome {
         Ok(Ok(())) => {}
-        Ok(Err((true, e))) => report.error(1, format!("GPU: driver was reset: {e}")),
+        Ok(Err((true, e))) => {
+            forget_adapters();
+            report.error(1, format!("GPU: driver was reset: {e}"));
+        }
         Ok(Err((false, e))) => report.incomplete(format!("GPU: {e}")),
-        Err(p) => report.error(
-            1,
-            format!("GPU: driver was reset or crashed: {}", panic_text(&*p)),
-        ),
+        Err(p) => {
+            forget_adapters();
+            report.error(
+                1,
+                format!("GPU: driver was reset or crashed: {}", panic_text(&*p)),
+            );
+        }
     }
     if checked < (config.vram_mib as u64) << 20 {
         report.incomplete(format!(
@@ -1469,6 +1516,15 @@ mod tests {
     }
 
     #[test]
+    fn integrated_video_memory_must_fit_in_free_memory() {
+        let gib = 1u64 << 30;
+        assert!(shared_memory_fits(gib, 2 * gib).is_ok());
+        assert!(shared_memory_fits(gib, gib + (512 << 20)).is_ok());
+        let refused = shared_memory_fits(8 * gib, 4 * gib).unwrap_err();
+        assert!(refused.contains("needs 8192 MiB") && refused.contains("4096 MiB are free"));
+    }
+
+    #[test]
     fn without_a_driver_there_is_no_gpu() {
         if std::env::var_os("RIGSCOPE_TEST_NO_DRIVER").is_some() {
             // The child process: no Vulkan driver can be loaded.
@@ -1490,6 +1546,8 @@ mod tests {
             ])
             .env("RIGSCOPE_TEST_NO_DRIVER", "1")
             .env("VK_DRIVER_FILES", "/nonexistent.json")
+            // Vulkan loaders before 1.3.207 (Ubuntu 22.04) only know the old name.
+            .env("VK_ICD_FILENAMES", "/nonexistent.json")
             .output()
             .unwrap();
         let out = String::from_utf8_lossy(&child.stdout);
