@@ -97,6 +97,19 @@ fn log_panics(dir: PathBuf) {
 }
 
 fn main() -> ExitCode {
+    let asked = |names: [&str; 2]| {
+        std::env::args()
+            .skip(1)
+            .any(|a| names.contains(&a.as_str()))
+    };
+    if asked(["--help", "-h"]) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if asked(["--version", "-V"]) {
+        println!("rigscope {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let args = match parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

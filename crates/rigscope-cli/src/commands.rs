@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Args)]
@@ -105,18 +105,26 @@ fn positive(text: &str) -> Result<f64, String> {
         .ok_or_else(|| "a number above 0".into())
 }
 
-/// Ctrl+C asks a long command to stop; a second one ends the process.
+/// Ctrl+C asks a long command to stop; a second one, later, ends the process. `timeout -s INT`
+/// signals the program and then its group, so the same request can arrive twice at once.
 fn cancel() -> &'static AtomicBool {
     static CANCEL: AtomicBool = AtomicBool::new(false);
+    static FIRST: OnceLock<Instant> = OnceLock::new();
     static HANDLER: Once = Once::new();
     HANDLER.call_once(|| {
         let _ = ctrlc::set_handler(|| {
-            if CANCEL.swap(true, SeqCst) {
+            let first = *FIRST.get_or_init(Instant::now);
+            if CANCEL.swap(true, SeqCst) && is_second_request(first.elapsed()) {
                 std::process::exit(2);
             }
         });
     });
     &CANCEL
+}
+
+/// Whether a signal this long after the first one is a new request, not an echo of the first.
+fn is_second_request(since_first: Duration) -> bool {
+    since_first >= Duration::from_millis(500)
 }
 
 /// Writes to standard output. A closed pipe (`| head`) is not an error.
@@ -735,6 +743,13 @@ pub fn run(command: Command) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_right_after_the_first_is_the_same_request() {
+        assert!(!is_second_request(Duration::ZERO));
+        assert!(!is_second_request(Duration::from_millis(20)));
+        assert!(is_second_request(Duration::from_secs(1)));
+    }
 
     #[test]
     fn saving_keeps_time_stamped_reports_and_refuses_devices() {
