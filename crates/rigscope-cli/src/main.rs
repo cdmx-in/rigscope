@@ -65,7 +65,12 @@ enum Command {
     /// Stress test with verification
     Stress(commands::StressArgs),
     /// Read every block of a file or drive; never writes
-    Scan { path: PathBuf },
+    Scan {
+        path: PathBuf,
+        /// Stop when any drive reaches this temperature, in °C
+        #[arg(long, value_name = "C", value_parser = commands::positive, default_value_t = 80.0)]
+        max_temp: f64,
+    },
     /// Differences between two snapshots
     Compare {
         old: PathBuf,

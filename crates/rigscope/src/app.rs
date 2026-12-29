@@ -473,6 +473,7 @@ impl App {
             let alerts = self.watcher.readings(now_unix(), &readings);
             self.raise(alerts);
             stress::sample(self, &readings);
+            drives::sample(self, &readings);
             sensors::log_csv(self, &readings);
         }
         fleet::poll(self);

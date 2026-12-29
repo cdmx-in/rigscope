@@ -580,3 +580,37 @@ fn start_test_stays_in_view_at_the_smallest_size() {
     h.get_by_label("Full load with no CPU or GPU temperature limit. Save your work first.");
     dump(&mut h, "stability-everything");
 }
+
+#[test]
+fn a_hot_drive_stops_a_scan() {
+    let mut h = app(true);
+    h.state_mut().page = Page::Drives;
+    h.run_steps(3);
+    h.get_by_label("Start scan").click();
+    h.run_steps(3);
+    assert!(matches!(h.state().heavy, Some(Heavy::Scan(_))));
+    let drive = |value| Reading {
+        id: "disk/temp/0".into(),
+        label: "SSD".into(),
+        kind: ReadingKind::Temperature,
+        value,
+    };
+    let state = h.state_mut();
+    crate::pages::drives::sample(state, &[drive(79.0)]);
+    assert!(state.drives.scan.as_ref().unwrap().too_hot.is_none());
+    crate::pages::drives::sample(state, &[drive(81.0)]);
+    for _ in 0..200 {
+        h.run_steps(1);
+        if h.state().heavy.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(h.state().heavy.is_none(), "the scan goes on");
+    h.run_steps(3);
+    let scan = h.state().drives.scan.as_ref().unwrap();
+    assert_eq!(scan.too_hot.as_deref(), Some("81 °C (SSD)"));
+    assert!(scan.progress.done_bytes < scan.progress.total_bytes);
+    h.get_by_label("Stopped at 0 % by the temperature limit: 81 °C (SSD)");
+    dump(&mut h, "drives-too-hot");
+}

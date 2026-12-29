@@ -3,12 +3,14 @@ use crate::app::{self, App, Heavy};
 use crate::charts::{self, Chart, Series};
 use crate::demo;
 use crate::jobs::Job;
-use crate::pages::benchmarks;
+use crate::pages::{benchmarks, stress};
 use crate::theme::{self, pal, CAPTION};
 use crate::widgets::{self, Kind, Tone};
 use eframe::egui::{self, pos2, vec2, Rect, RichText, Role, Sense, Stroke, Ui, WidgetInfo};
 use egui_phosphor::regular as icon;
 use rig_bench::ScanProgress;
+use rig_core::Reading;
+use rig_report::Load;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -40,6 +42,8 @@ pub struct Scan {
     speed_count: u32,
     pub elapsed: Duration,
     pub finished: Option<Result<(), String>>,
+    /// The reading that stopped the scan.
+    pub too_hot: Option<String>,
 }
 
 /// The map cell that holds `offset`.
@@ -58,6 +62,7 @@ impl Scan {
             speed_count: 0,
             elapsed: Duration::ZERO,
             finished: None,
+            too_hot: None,
         }
     }
 
@@ -140,12 +145,40 @@ pub fn progress(app: &App) -> String {
     format!("Scanning {name}")
 }
 
-#[derive(Default)]
 pub struct State {
     /// Index into the drive list, then the chosen file.
     pub target: usize,
     pub file: Option<PathBuf>,
+    /// The "Stop at" field, in °C.
+    pub max_temp: f64,
     pub scan: Option<Scan>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            target: 0,
+            file: None,
+            max_temp: 80.0,
+            scan: None,
+        }
+    }
+}
+
+/// Stops a running scan when a drive reaches the temperature limit.
+pub fn sample(app: &mut App, readings: &[Reading]) {
+    if !matches!(app.heavy, Some(Heavy::Scan(_))) {
+        return;
+    }
+    let Some(scan) = &mut app.drives.scan else {
+        return;
+    };
+    let Some(r) = rig_report::drive_too_hot(readings, app.drives.max_temp) else {
+        return;
+    };
+    let now = app::reading(r.kind, r.value, app.settings.fahrenheit);
+    scan.too_hot.get_or_insert(format!("{now} ({})", r.label));
+    app.cancel_heavy();
 }
 
 fn start(app: &mut App, path: PathBuf) {
@@ -266,6 +299,7 @@ fn target(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        limit_field(app, ui);
         if is_drive && !app.elevated && !app.demo {
             let path = chosen
                 .as_ref()
@@ -277,6 +311,30 @@ fn target(app: &mut App, ui: &mut Ui) {
                 &command,
             );
         }
+    });
+}
+
+/// The temperature limit, or why there is none.
+fn limit_field(app: &mut App, ui: &mut Ui) {
+    let readings = &app.feed.latest;
+    ui.horizontal_wrapped(|ui| {
+        if !readings.iter().any(|r| r.id.starts_with("disk/temp/")) {
+            widgets::badge(ui, Tone::Warn, "No temperature limit");
+            widgets::caption(ui, "No drive temperature sensor.");
+            return;
+        }
+        let drive = Load {
+            disk: true,
+            ..Load::default()
+        };
+        stress::temperature_limit(
+            ui,
+            "scan-max-temp",
+            &mut app.drives.max_temp,
+            drive,
+            readings,
+            app.settings.fahrenheit,
+        );
     });
 }
 
@@ -388,6 +446,16 @@ fn result(app: &mut App, ui: &mut Ui) {
     let pr = &scan.progress;
     let fraction = scan.fraction();
     let bad = pr.bad_offsets.len();
+    // Said on its own, so that bad blocks do not hide why the scan stopped.
+    let hot = scan
+        .too_hot
+        .as_ref()
+        .filter(|_| scan.finished.is_some() && pr.done_bytes < pr.total_bytes);
+    if let Some(why) = hot {
+        let at = fraction * 100.0;
+        let text = format!("Stopped at {at:.0} % by the temperature limit: {why}");
+        widgets::banner(ui, Tone::Warn, &text);
+    }
     match &scan.finished {
         Some(Err(e)) => widgets::banner(ui, Tone::Bad, &format!("Scan failed: {e}")),
         Some(Ok(())) if bad > 0 => widgets::banner(
@@ -398,7 +466,7 @@ fn result(app: &mut App, ui: &mut Ui) {
                 app::thousands(bad as f64, 0)
             ),
         ),
-        Some(Ok(())) if pr.done_bytes < pr.total_bytes => {
+        Some(Ok(())) if pr.done_bytes < pr.total_bytes && hot.is_none() => {
             widgets::banner(
                 ui,
                 Tone::Neutral,
@@ -408,7 +476,10 @@ fn result(app: &mut App, ui: &mut Ui) {
                 ),
             );
         }
-        Some(Ok(())) => widgets::banner(ui, Tone::Good, "Every block was read."),
+        Some(Ok(())) if hot.is_none() => {
+            widgets::banner(ui, Tone::Good, "Every block was read.");
+        }
+        Some(Ok(())) => {}
         None => {}
     }
     widgets::card(ui, |ui| {

@@ -1151,3 +1151,21 @@ fn a_temperature_limit_watches_only_what_is_under_load() {
     assert!(!cpu_temperature_is_acpi(&desktop));
     assert_eq!(cpu_temperature(&desktop).unwrap().id, "cpu/temp/package");
 }
+
+#[test]
+fn a_drive_scan_stops_for_a_hot_drive_only() {
+    let at = |id: &str, value| Reading {
+        id: id.into(),
+        label: id.into(),
+        kind: ReadingKind::Temperature,
+        value,
+    };
+    let readings = [
+        at("cpu/temp/package", 95.0),
+        at("disk/temp/0", 79.0),
+        at("disk/temp/1", 81.0),
+    ];
+    assert_eq!(drive_too_hot(&readings, 80.0).unwrap().id, "disk/temp/1");
+    assert!(drive_too_hot(&readings, 82.0).is_none());
+    assert!(drive_too_hot(&readings[..1], 40.0).is_none());
+}
