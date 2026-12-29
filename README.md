@@ -70,7 +70,7 @@ Download the file for your system, unpack it anywhere and run it. The links alwa
 | System | Download |
 |---|---|
 | 🪟 Windows 10 or later, x86-64 | [**rigscope-windows-x86_64.zip**](https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-windows-x86_64.zip) |
-| 🐧 Linux desktop, x86-64, glibc 2.39 or newer (Ubuntu 24.04, Debian 13, RHEL 10 or later) | [**rigscope-linux-x86_64.tar.gz**](https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-linux-x86_64.tar.gz) |
+| 🐧 Linux desktop, x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, RHEL 10 or later) | [**rigscope-linux-x86_64.tar.gz**](https://github.com/cdmx-in/rigscope/releases/latest/download/rigscope-linux-x86_64.tar.gz) |
 
 [`SHA256SUMS`](https://github.com/cdmx-in/rigscope/releases/latest/download/SHA256SUMS) lists the checksums. The Windows executables are not signed yet, so SmartScreen warns on first start ("Windows protected your PC"). Check the checksum, then choose **More info** and **Run anyway**.
 

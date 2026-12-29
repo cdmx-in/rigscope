@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "rigscope"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "rigscope-bench"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "aes",
  "bytemuck",
@@ -3403,7 +3403,7 @@ dependencies = [
 
 [[package]]
 name = "rigscope-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "clap",
  "ctrlc",
@@ -3416,14 +3416,14 @@ dependencies = [
 
 [[package]]
 name = "rigscope-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "rigscope-info"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "libc",
  "nvml-wrapper",
@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "rigscope-report"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "jiff",
  "libc",
