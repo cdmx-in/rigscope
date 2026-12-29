@@ -98,7 +98,7 @@ pub struct WatchArgs {
     minutes: Option<f64>,
 }
 
-fn positive(text: &str) -> Result<f64, String> {
+pub(crate) fn positive(text: &str) -> Result<f64, String> {
     text.parse()
         .ok()
         .filter(|v| *v > 0.0 && *v <= 1e7)
@@ -511,8 +511,29 @@ fn stress(args: StressArgs) -> Result<bool, String> {
     Ok(!passed)
 }
 
-fn scan(path: &Path) -> Result<bool, String> {
-    let done = rig_bench::surface_scan(path, cancel(), &mut |p: &ScanProgress| {
+fn scan(path: &Path, max_temp: f64) -> Result<bool, String> {
+    let cancel = cancel();
+    let mut sensors = rig_info::Sensors::new();
+    let drive = Load {
+        disk: true,
+        ..Load::default()
+    };
+    if watched_temperatures(drive, &sensors.read())
+        .next()
+        .is_none()
+    {
+        eprintln!("Warning: no drive temperature sensor, so --max-temp cannot protect the drive.");
+    }
+    let mut too_hot = None;
+    let mut next = Instant::now();
+    let done = rig_bench::surface_scan(path, cancel, &mut |p: &ScanProgress| {
+        if Instant::now() >= next {
+            next = Instant::now() + Duration::from_secs(1);
+            if let Some(r) = drive_too_hot(&sensors.read(), max_temp) {
+                too_hot.get_or_insert(format!("{} reached {:.0} °C", clean(&r.label), r.value));
+                cancel.store(true, SeqCst);
+            }
+        }
         let percent = p.done_bytes as f64 * 100.0 / p.total_bytes.max(1) as f64;
         progress(format_args!(
             "{percent:.1}%, {:.0} MiB/s, {} unreadable blocks",
@@ -530,8 +551,15 @@ fn scan(path: &Path) -> Result<bool, String> {
         done.total_bytes,
         done.bad_offsets.len()
     ))?;
-    if done.bad_offsets.is_empty() && done.done_bytes < done.total_bytes {
-        return Err("cancelled before the end".into());
+    if done.done_bytes < done.total_bytes {
+        let why = match &too_hot {
+            Some(hot) => format!("stopped before the end: {hot}"),
+            None => "cancelled before the end".into(),
+        };
+        if done.bad_offsets.is_empty() {
+            return Err(why);
+        }
+        eprintln!("{why}");
     }
     Ok(!done.bad_offsets.is_empty())
 }
@@ -710,7 +738,7 @@ pub fn run(command: Command) -> Result<bool, String> {
             reference,
         } => return show_rankings(&snapshot, share.as_deref(), &reference),
         Command::Stress(args) => return stress(args),
-        Command::Scan { path } => return scan(&path),
+        Command::Scan { path, max_temp } => return scan(&path, max_temp),
         Command::Compare { old, new, format } => {
             let (old, new) = (load(&old)?, load(&new)?);
             let differences = diff(&old, &new);

@@ -113,6 +113,15 @@ pub fn watched_temperatures(load: Load, readings: &[Reading]) -> impl Iterator<I
         .chain(disk.into_iter().flatten())
 }
 
+/// The hottest drive at or past `limit` °C: a drive scan stops then.
+// ponytail: any drive, not only the scanned one; map the path to its sensor if a hot neighbour
+// gets in the way.
+pub fn drive_too_hot(readings: &[Reading], limit: f64) -> Option<&Reading> {
+    temperatures(readings, "disk/temp/")
+        .filter(|r| r.value >= limit)
+        .max_by(|a, b| a.value.total_cmp(&b.value))
+}
+
 /// Parts under load whose temperature no sensor reads, so a temperature limit cannot protect them.
 pub fn missing_temperatures(cpu: bool, gpu: bool, readings: &[Reading]) -> Vec<&'static str> {
     let mut missing = Vec::new();

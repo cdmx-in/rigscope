@@ -39,7 +39,7 @@ One window (`rigscope`) and one command line tool (`rigscope-cli`). No installer
 | 📊 | **Benchmarks** | 51 tests: CPU, FPU, cache and memory (read, write, copy, latency), disk, GPU compute, four render scenes |
 | 🏁 | **Where it fits** | Each result next to your other machines, earlier runs, published specifications and maker ratings (named as such) and your own reference files |
 | 🔥 | **Stress tests** | CPU, FPU, cache, memory, disk, GPU and video memory; every result is checked; a temperature limit stops the run |
-| 💽 | **Drive scan** | Reads every block and maps slow and unreadable ones. Never writes to the drive |
+| 💽 | **Drive scan** | Reads every block and maps slow and unreadable ones. Never writes to the drive. Stops if a drive gets too hot |
 | 🖥️ | **Monitor test** | Full screen patterns for dead pixels, geometry, tone and sharpness |
 | 🏢 | **Fleet** | Compare two snapshots, audit a folder of snapshots from many computers, alerts |
 
@@ -108,7 +108,7 @@ The executables contain two signed [PawnIO modules](https://github.com/namazso/P
 | `rigscope-cli bench` | Run benchmarks (`bench --list`, `bench ram-read cpu-aes`, `--group gpu`) |
 | `rigscope-cli rank snapshot.json --share DIR` | Show where saved results fit |
 | `rigscope-cli stress --cpu --memory 4096 --minutes 30` | Stress test with verification |
-| `rigscope-cli scan PATH` | Read every block of a file or drive |
+| `rigscope-cli scan PATH` | Read every block of a file or drive; stops if a drive reaches `--max-temp` (80 °C) |
 | `rigscope-cli compare old.json new.json` | List what changed |
 | `rigscope-cli convert snapshot.json --out report.html` | Change the format |
 | `rigscope-cli fleet DIR` | Audit a folder of snapshots |
